@@ -1,0 +1,102 @@
+{
+ "name": "zod_vlp16",
+ "lidar": "2 x Velodyne VLP-16 (the side lidars of ZOD)",
+ "datasets": ["Zenseact Open Dataset"],
+ "format_version": 1,
+ "reader": {
+  "format": "zod_npy",
+  "intensity_scale": 1,
+  "laser_index": "stored",
+  "laser_offset": -129,
+  "min_laser_field": 129,
+  "max_laser_field": 160,
+  "order_rule": "file_up_to_equal_times",
+  "lidar_poses": {
+   "fit": "elevation",
+   "lasers_per_lidar": 16,
+   "first_laser": 0,
+   "elevations_deg": [-15,1,-13,3,-11,5,-9,7,-7,9,-5,11,-3,13,-1,15],
+   "initial": [{"rotvec":[0.041,0.599,0.188],"translation":[0.462,-0.229,-0.104]},{"rotvec":[-0.071,-0.605,0.311],"translation":[-0.453,-0.255,-0.092]}],
+   "note": "diode 129 to 144 is the first VLP-16, 145 to 160 the second; the elevations are those of the data sheet (laser id order); the initial poses were fitted on one sweep, the reader fits them per sweep"
+  },
+  "layout": "the folder of the Zenseact Open Dataset, with single_frames/<frame>/lidar_velodyne"
+ },
+ "grid": {
+  "source": "sequence",
+  "divisor": 1,
+  "sort_azimuth": false
+ },
+ "order": {
+  "mode": "sequence",
+  "key": [0.0,0.125,0.25,0.375,0.5,0.625,0.75,0.875,0.0625,0.1875,0.3125,0.4375,0.5625,0.6875,0.8125,0.9375]
+ },
+ "sensor_position": "origin",
+ "lidars": 2,
+ "intensity": {
+  "levels": 8,
+  "exact_from": 125,
+  "histogram": [375,4258,4630,5708,6215,4475,6383,6566,5491,6275,5588,4703,4535,3191,1624,1856,1411,994,1071,1005,857,1114,983,706,927,704,718,873,878,624,947,939,599,959,715,703,776,782,684,669,804,550,912,640,432,679,592,535,557,568,529,463,668,384,494,478,533,505,426,307,405,377,221,574,199,257,315,193,285,218,202,206,245,220,231,206,210,257,298,140,239,222,191,140,216,172,165,184,136,127,193,145,77,178,130,100,121,188,48,150,3313,56,64,40,51,72,38,46,65,24,63,50,43,43,43,34,52,73,45,102,76,64,83,130,116,74,106,90,49,49,62,44,27,35,31,36,15,18,16,24,20,13,5,9,1,11,8,12,4,9,3,6,1,1,3,1,0,1,4,2,3,4,1,6,1,2,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,0,0,0,0,0,0,1,0,0,1,2,0,0,1,1,0,0,1,0,0,1,1,0,0,0,1,2,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,74]
+ },
+ "channels": ["x","y","z","intensity","laser","time"],
+ "lasers": {
+  "count": 16,
+  "ring_of_row": [0,2,4,6,8,10,12,14,1,3,5,7,9,11,13,15],
+  "vertical_offset": [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],
+  "elevation_wave": null,
+  "tables": [[-26180,-22689,-19199,-15708,-12217,-8727,-5236,-1745,1745,5236,8727,12217,15708,19199,22689,26180,96,61,44,9,-9,-44,-61,-96,79,61,26,9,-26,-44,-79,-96],[-26180,-22689,-19199,-15708,-12217,-8727,-5236,-1745,1745,5236,8727,12217,15708,19199,22689,26180,87,52,35,0,-17,-52,-70,-105,70,52,17,0,-35,-52,-87,-105],[-26180,-22689,-19199,-15708,-12217,-8727,-5236,-1745,1745,5236,8727,12217,15708,19199,22689,26180,96,61,44,9,-9,-44,-61,-96,79,61,26,9,-26,-44,-79,-96],[-26180,-22689,-19199,-15708,-12217,-8727,-5236,-1745,1745,5236,8727,12217,15708,19199,22689,26180,96,61,44,9,-9,-44,-61,-96,79,61,26,9,-26,-44,-79,-96],[-26180,-22689,-19199,-15708,-12217,-8727,-5236,-1745,1745,5236,8727,12217,15708,19199,22689,26180,96,61,44,9,-9,-44,-61,-96,79,61,26,9,-26,-44,-79,-96],[-26180,-22689,-19199,-15708,-12217,-8727,-5236,-1745,1745,5236,8727,12217,15708,19199,22689,26180,96,61,44,9,-9,-44,-61,-96,79,61,26,9,-26,-44,-79,-96]]
+ },
+ "fit": {
+  "options": {
+   "table_sweeps": 3,
+   "vertical_offset": false,
+   "rank_rows": 0,
+   "layout": "auto",
+   "lasers_per_lidar": 16
+  },
+  "table_sweeps": ["single_frames/000000/lidar_velodyne","single_frames/033333/lidar_velodyne","single_frames/066666/lidar_velodyne"],
+  "choices": {
+   "elevation_spread_deg": {
+    "without offset": 2.6342080516044772e-06
+   },
+   "half_steps": 0.0,
+   "steps_against_turn": 5.955571437079388e-05,
+   "sort_azimuth": false,
+   "grid_divisor": 1,
+   "firing_sequence_fit": "groups of equal times",
+   "firing_slots": 16,
+   "order_bits_per_point": {
+    "firing by firing": 2.7750036129317452,
+    "firing times": 2.7519488578885176,
+    "firing times (running median)": 2.522285413106866,
+    "laser by laser": 11.845451531458009,
+    "by the decoded azimuth": 1.360502580058317,
+    "firing sequence": 0.00040804876182703835
+   },
+   "layout": "firing sequence",
+   "intensity_rho_on_table_sweeps": {
+    "8": 0.9844118067505344,
+    "16": 0.9963578784356265
+   },
+   "fit_motion": false,
+   "fit_motion_bytes": {
+    "off": 66857,
+    "on": 66926
+   },
+   "elevation_wave": false,
+   "elevation_wave_bytes": {
+    "off": 66857,
+    "on": 66857
+   },
+   "lasers": 16,
+   "intensity_levels": "16 (fit), 8 in the configuration: the encoder chooses per sweep"
+  }
+ },
+ "extra": {
+  "time": {
+   "coder": "time",
+   "unit": 1e-06,
+   "bound": 0.0
+  }
+ },
+ "lidar_poses": "payload"
+}

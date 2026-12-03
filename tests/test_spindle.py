@@ -1,0 +1,85 @@
+# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+
+"""
+Tests of Spindle. The first tests need no dataset: they code a synthetic sweep. The last test codes real sweeps of every
+dataset whose folder is given in an environment variable, e.g. SPINDLE_DATA_KITTI_HDL64E=/data/kitti/dataset/sequences
+(see the entry layout of the reader of each configuration). Run them with: python -m pytest tests
+"""
+
+import hashlib
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from spindle_lidar import api, codec  # noqa: E402
+from synthetic import kitti_like_sweep  # noqa: E402
+
+BOUND = 0.02
+# The SHA-256 of the payload of the synthetic sweep at 2 cm. If it changes, the format changed.
+PAYLOAD_SHA256 = 'cf6f635305e52421f617e4b1a189c9021cfee00f21657d3896b6f566abf1c1c1'
+
+
+@pytest.fixture(scope='module')
+def synthetic():
+    config = api.load_config('kitti_hdl64e')
+    return config, kitti_like_sweep(config['intensity']['histogram'])
+
+
+def check_rules(original: np.ndarray, decoded: np.ndarray, bound: float) -> None:
+    """ Every point is kept, in its order, with its laser, and within the bound. """
+    assert len(decoded) == len(original)
+    assert np.array_equal(decoded[:, 4], original[:, 4])
+    error = np.linalg.norm(decoded[:, :3].astype(np.float64) - original[:, :3].astype(np.float64), axis=1)
+    assert error.max() <= bound
+
+
+def test_configs():
+    """ Every shipped configuration loads. """
+    names = api.lidars()
+    assert len(names) == 14
+    for name in names:
+        assert api.load_config(name).name == name
+
+
+def test_round_trip(synthetic):
+    """ The synthetic sweep is coded by the codec itself, not stored as it is, and decodes within the rules. """
+    config, sweep = synthetic
+    spindle = codec.SpindleCodec(config, BOUND)
+    payload = spindle.encode(sweep['points'])
+    assert spindle.last_fallback == []
+    assert 8 * len(payload) / len(sweep['points']) < 8          # Far below the 128 bits of five float32.
+    check_rules(sweep['points'], codec.SpindleCodec(config, BOUND).decode(payload), BOUND)
+    if PAYLOAD_SHA256 is not None:
+        assert hashlib.sha256(payload).hexdigest() == PAYLOAD_SHA256
+
+
+def test_file(synthetic):
+    """ A Spindle file names its configuration and bound, so it decodes without them. """
+    config, sweep = synthetic
+    data = api.encode(config, sweep, BOUND)
+    out = api.decode(data)
+    assert out['lidar'] == 'kitti_hdl64e' and out['bound'] == BOUND
+    check_rules(sweep['points'], out['points'], BOUND)
+    with pytest.raises(ValueError):
+        api.decode(b'not a Spindle file')
+
+
+@pytest.mark.parametrize('name', api.lidars())
+def test_dataset(name):
+    """ Real sweeps of a dataset, if its folder is given in SPINDLE_DATA_<NAME>. """
+    root = os.environ.get('SPINDLE_DATA_' + name.upper())
+    if not root:
+        pytest.skip('Set SPINDLE_DATA_{} to the folder of the dataset'.format(name.upper()))
+    config = api.load_config(name)
+    sweeps = api.list_sweeps(config, root)
+    assert sweeps, 'no sweep found in ' + root
+    for path in sweeps[::max(1, len(sweeps) // 3)][:3]:
+        sweep = api.read_sweep(config, path, root)
+        if sweep is None:
+            continue
+        out = api.decode(api.encode(config, sweep, BOUND))
+        original = sweep.get('original', sweep['points'])
+        check_rules(original, out['points'], BOUND)

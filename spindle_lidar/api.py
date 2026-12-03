@@ -1,0 +1,138 @@
+# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+
+"""
+The simple interface of Spindle: read a sweep of a dataset, encode it into a Spindle file and decode it again.
+
+    from spindle_lidar import api
+    config = api.load_config('kitti_hdl64e')
+    sweep = api.read_sweep(config, '/data/kitti/dataset/sequences/00/velodyne/000000.bin')
+    data = api.encode(config, sweep, bound=0.02)          # bytes: a small header and the payload
+    decoded = api.decode(data)                             # {'points': <N, 5>, 'extra': {...}, ...}
+
+A Spindle file holds a header and the payload of SpindleCodec:
+- 4 bytes 'SPDL', 1 byte the version of the file (1);
+- 1 byte the length of the name of the configuration, then the name (ASCII);
+- 8 bytes the bound in meters (float64);
+- 1 byte the number of lidar poses, then 12 float64 per pose (rotation row by row, translation), for files whose
+  configuration takes the poses of the lidars from the dataset (Argoverse 2);
+- the payload.
+The decoder finds the configuration by its name among the shipped ones, or takes the one it is given.
+"""
+
+import os
+import struct
+from typing import List, Optional, Union
+
+import numpy as np
+
+from . import codec as spindle
+from . import readers
+
+MAGIC = b'SPDL'
+VERSION = 1
+
+
+def lidars() -> List[str]:
+    """
+    The lidars that Spindle ships a tested configuration for.
+    :return: The names of the configurations.
+    """
+    return sorted(f[:-5] for f in os.listdir(spindle.CONFIG_DIR) if f.endswith('.json'))
+
+
+def load_config(name: str) -> spindle.LidarConfig:
+    """
+    Load a configuration.
+    :param name: The name of a shipped configuration (see lidars()) or the path of a configuration file.
+    :return: The configuration.
+    """
+    return spindle.LidarConfig.load(name)
+
+
+def num_laser_indices(config: spindle.LidarConfig) -> int:
+    """
+    The number of laser indices of a sweep of a configuration (all lidars and all parts of the file).
+    :param config: The configuration.
+    :return: The number of laser indices.
+    """
+    if 'parts' in config.data:
+        return max(int(p['lasers'][1]) for p in config['parts'])
+    return len(config['lasers']['ring_of_row']) * int(config.get('lidars', 1))
+
+
+def list_sweeps(config: spindle.LidarConfig, root: str) -> List[str]:
+    """
+    The sweeps of a dataset that the reader of a configuration can read.
+    :param config: The configuration.
+    :param root: The folder of the dataset (see the entry layout of the reader of the configuration).
+    :return: The sweeps, sorted.
+    """
+    return readers.list_sweeps(dict(config['reader'], root=root))
+
+
+def read_sweep(config: spindle.LidarConfig, path: str, root: Optional[str] = None) -> Optional[dict]:
+    """
+    Read one sweep of a dataset, in the order that Spindle keeps.
+    :param config: The configuration of the lidar.
+    :param path: The sweep: a file, or what list_sweeps() returns (Waymo: '<segment>#<frame>').
+    :param root: The folder of the dataset, needed by some readers to find files that belong to the sweep.
+    :return: The sweep: 'points' <np.float32: N, 5> (x, y, z, intensity, laser), and if the file has them 'column',
+             'extra' (the other channels) and 'lidars' (the poses of the lidars). None if the file is missing.
+    """
+    reader = dict(config['reader'], root=root) if root else config['reader']
+    sweep = readers.read(reader, path, num_laser_indices(config))
+    return None if sweep is None else readers.apply_order_rule(sweep, config)
+
+
+def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02) -> bytes:
+    """
+    Encode a sweep into a Spindle file. The encoder decodes its own payload and checks every rule (order, laser,
+    bound, intensity ranks, extra channels) before it returns.
+    :param config: The configuration of the lidar.
+    :param sweep: A sweep of read_sweep().
+    :param bound: The largest error of every point in meters.
+    :return: The file, as bytes.
+    """
+    poses = sweep.get('lidars')
+    payload = spindle.SpindleCodec(config, bound, poses).encode(sweep['points'], sweep.get('column'),
+                                                               sweep.get('extra'))
+    name = config.name.encode('ascii')
+    header = MAGIC + struct.pack('<BB', VERSION, len(name)) + name + struct.pack('<d', bound)
+    header += struct.pack('<B', len(poses or []))
+    for rot, trans in poses or []:
+        header += np.concatenate([np.asarray(rot, np.float64).ravel(), np.asarray(trans, np.float64)]).tobytes()
+    return header + payload
+
+
+def decode(data: bytes, config: Optional[Union[str, spindle.LidarConfig]] = None) -> dict:
+    """
+    Decode a Spindle file.
+    :param data: The file, as bytes.
+    :param config: The configuration, if it is not a shipped one (a LidarConfig or a path).
+    :return: {'points': <np.float32: N, 5> x, y, z, intensity, laser in the order of the original file, 'extra': the
+             other channels, 'lidar': the name of the configuration, 'bound': the bound in meters}.
+    """
+    if data[:4] != MAGIC:
+        raise ValueError('Not a Spindle file')
+    version, size = struct.unpack('<BB', data[4:6])
+    if version != VERSION:
+        raise ValueError('Spindle file version {} is not supported'.format(version))
+    name = data[6:6 + size].decode('ascii')
+    i = 6 + size
+    bound = struct.unpack('<d', data[i:i + 8])[0]
+    count = data[i + 8]
+    i += 9
+    poses = []
+    for _ in range(count):
+        values = np.frombuffer(data[i:i + 96], dtype=np.float64)
+        poses.append((values[:9].reshape(3, 3).copy(), values[9:].copy()))
+        i += 96
+    if config is None:
+        config = load_config(name)
+    elif isinstance(config, str):
+        config = load_config(config)
+    codec = spindle.SpindleCodec(config, bound, poses or None)
+    points = codec.decode(data[i:])
+    if config.get('grid', {}).get('source') == 'placeholders':
+        points = spindle.from_grid(points)       # nuScenes: drop the placeholders of the grid.
+    return {'points': points, 'extra': codec.last_extra, 'lidar': name, 'bound': bound}

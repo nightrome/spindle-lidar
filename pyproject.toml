@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spindle-lidar"
+version = "1.0.0"
+description = "Spindle, a lidar codec for spinning lidars: every point within a bound, in its order, with all channels."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.9"
+# zstandard is pinned: its output is part of the payload, so another version may give other bytes.
+dependencies = [
+    "numpy>=1.22",
+    "numba>=0.57",
+    "scipy>=1.9",
+    "zstandard==0.25.0",
+]
+
+[project.optional-dependencies]
+# Readers of Argoverse 2 and KITScenes (pyarrow) and of LAS files (laspy).
+datasets = ["pyarrow>=10", "laspy>=2"]
+plot = ["matplotlib>=3.5"]
+py123d = ["py123d==0.7.0"]
+test = ["pytest>=7"]
+
+[project.scripts]
+spindle = "spindle_lidar.__main__:main"
+
+[tool.setuptools]
+packages = ["spindle_lidar"]
+
+[tool.setuptools.package-data]
+spindle_lidar = ["configs/*.json", "tables/*.npz"]

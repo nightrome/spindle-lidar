@@ -1,0 +1,32 @@
+{
+ "name": "zod_file",
+ "lidar": "Velodyne VLS-128 and 2 x Velodyne VLP-16: the whole ZOD file, lidars of two models",
+ "datasets": ["Zenseact Open Dataset"],
+ "format_version": 1,
+ "reader": {
+  "format": "zod_npy",
+  "intensity_scale": 1,
+  "laser_index": "stored",
+  "laser_offset": -1,
+  "min_laser_field": 1,
+  "max_laser_field": 160,
+  "order_rule": "file_up_to_equal_times",
+  "lidar_poses": {
+   "fit": "elevation",
+   "lasers_per_lidar": 16,
+   "first_laser": 128,
+   "elevations_deg": [-15,1,-13,3,-11,5,-9,7,-7,9,-5,11,-3,13,-1,15],
+   "initial": [{"rotvec":[0.041,0.599,0.188],"translation":[0.462,-0.229,-0.104]},{"rotvec":[-0.071,-0.605,0.311],"translation":[-0.453,-0.255,-0.092]}]
+  },
+  "layout": "the folder of the Zenseact Open Dataset, with single_frames/<frame>/lidar_velodyne"
+ },
+ "parts": [{"config":"zod_vls128","lasers":[0,128]},{"config":"zod_vlp16","lasers":[128,160]}],
+ "channels": ["x","y","z","intensity","laser","time"],
+ "extra": {
+  "time": {
+   "coder": "time",
+   "unit": 1e-06,
+   "bound": 0.0
+  }
+ }
+}
