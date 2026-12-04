@@ -111,8 +111,10 @@ KITScenes VLS-128: one sweep from each of 64 logs):
   <img src="docs/figures/errors.png" alt="The error of every point" width="49%">
 </p>
 
-These are a small sample, so they differ a little from the paper, which measures many more sweeps on fixed test
-splits. The code is the same: it gives byte-identical output to the code of the paper.
+**Why these numbers differ from the paper.** The size of a sweep depends on the scene: open roads, dense traffic and
+vegetation give different sizes. With 5 sweeps per lidar the figures therefore differ from the paper by up to 13%
+(ONCE 6.74 instead of 5.98, nuScenes 5.59 instead of 5.04), and 7 of the 13 lidars are within 5%. The paper measures
+many more sweeps on fixed test splits. The code is the same: it gives byte-identical output to the code of the paper.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar
