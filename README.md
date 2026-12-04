@@ -26,20 +26,27 @@
   </a>
 </p>
 
-Spindle compresses the sweeps of spinning lidars. You choose the largest error of a point (2 cm by default), and
-Spindle keeps every point in its original order, with its laser index and all other channels (intensity, timestamps,
-second returns, ...). The decoded sweep can replace the original sweep in any tool that reads the dataset.
+Spindle compresses the point clouds of spinning lidars. Every point stays within an error bound that you choose (2 cm
+by default), in its original order, with its laser index and all other channels.
+A decoded sweep can therefore replace the original data, and labels that refer to points by their index stay valid.
 
-The trick is that Spindle models the sensor, not the point cloud. A spinning lidar fires its lasers in a fixed pattern
-while the head turns, so the direction of most points can be predicted and mostly the range needs to be coded. At 2 cm
-a sweep takes 3 to 11 bits per point, instead of 128 bits for five float32 values. Spindle runs on the CPU and needs
-no training.
+Why use Spindle (numbers at 2 cm on nuScenes, from the [paper](https://arxiv.org/abs/2611.37689)):
+- **About 30 times smaller than raw points.** The nuScenes lidar data takes 6.3 GB instead of 199 GB, with 33% fewer
+  bits than G-PCC.
+- **Faster training from remote storage.** Over a 100 Mbit/s connection, reading every sweep of nuScenes once takes 8
+  minutes instead of 4.4 hours.
+- **Fast decoding on the CPU.** A sweep decodes in 2 ms on one core, more than ten times faster than G-PCC. No GPU and
+  no trained network.
+- **No loss in accuracy.** Segmentation and detection networks keep 99% of their accuracy on decoded data, without
+  retraining.
+- **Ready for your data.** Tested configurations for 13 lidars of 10 datasets, readers for each dataset as downloaded,
+  and an adapter for 123D.
 
 ![Decoded sweeps of six lidars](docs/figures/gallery.png)
 
 ## News
-- **Dec 2026:** Code released, with tested configurations for 13 lidars of 10 datasets and an adapter for 123D.
-- **Nov 2026:** The paper is on [arXiv](https://arxiv.org/abs/2611.37689).
+- **Dec 2026:** Code released.
+- **Nov 2026:** Paper on [arXiv](https://arxiv.org/abs/2611.37689).
 
 ## Installation
 ```
@@ -47,10 +54,7 @@ git clone https://github.com/nightrome/spindle-lidar.git
 cd spindle-lidar
 pip install -e ".[datasets,plot,test]"
 ```
-Spindle needs Python 3.10 or newer, numpy, numba, scipy and zstandard. The zstandard version is pinned, because its
-output is part of the payload. The extras add the readers of Argoverse 2, KITScenes and LAS data (`datasets`),
-matplotlib (`plot`) and pytest (`test`). The first call in a session compiles the codec with numba, which takes about a
-minute. After that the compiled code is cached.
+The first call compiles the codec with numba, which takes about a minute.
 
 ## Getting started
 From the command line:
@@ -60,8 +64,7 @@ spindle encode kitti_hdl64e /data/kitti/dataset/sequences/00/velodyne/000000.bin
 spindle decode 000000.spdl -o 000000.npy                         # x, y, z, intensity, laser as float32
 spindle plot kitti_hdl64e /data/kitti/dataset/sequences/00/velodyne/000000.bin -o sweep.png
 ```
-`--bound` sets the largest error in meters, e.g. `--bound 0.04` for 4 cm. The bound is stored in the file, so
-`decode` does not need it.
+`--bound` sets the error bound in meters, e.g. `--bound 0.04` for 4 cm.
 
 From Python:
 ```python
@@ -72,14 +75,8 @@ sweep = api.read_sweep(config, '/data/kitti/dataset/sequences/00/velodyne/000000
 data = api.encode(config, sweep, bound=0.02)     # bytes
 decoded = api.decode(data)                       # {'points': <N, 5>, 'extra': {...}, 'lidar': ..., 'bound': ...}
 ```
-`api.list_sweeps(config, root)` lists the sweeps of a dataset folder. Before it returns, the encoder decodes its own
-output and checks it: every point within the bound, order and laser index unchanged, a rank correlation of the
-intensity of at least 0.98 and every other channel as in the original. If a check fails, the sweep is stored without
-loss instead.
 
 ## Supported lidars
-Each reader takes the dataset as it is downloaded:
-
 | Configuration | Lidar | Dataset | Folder to give |
 |---|---|---|---|
 | `nuscenes_hdl32e` | Velodyne HDL-32E | nuScenes | the nuScenes folder, with `samples/LIDAR_TOP` and `sweeps/LIDAR_TOP` |
@@ -97,36 +94,27 @@ Each reader takes the dataset as it is downloaded:
 | `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the folder of the logs |
 | `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the folder of the logs |
 
-Waymo is read without TensorFlow, by a small parser of TFRecord and protobuf that comes with Spindle. For nuScenes,
-Spindle codes the points that the nuScenes devkit keeps: the devkit removes the points with |x| < 1 m and |y| < 1 m
-(the car itself and missing returns, which nuScenes stores at the sensor).
+Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps.
 
-**A new lidar.** `spindle fit /data/my_lidar/sweeps --name my_lidar` reads a few sweeps, finds out how the data is
-stored, fits the tables of the lidar and writes a configuration. Every choice is made by a fixed rule, without hand
-tuning. We have not tested such configurations, so please check the results on your own sweeps.
+For another spinning lidar, `spindle fit /data/my_lidar/sweeps --name my_lidar` writes a configuration from a few
+sweeps. We have not tested such configurations, so please check the results on your own data.
 
 ## Results
-Bits per point at a bound of 2 cm, measured with `python -m spindle_lidar.figures` on 5 sweeps spread over each
-dataset:
+Bits per point at 2 cm on 5 sweeps of each dataset, made with `python -m spindle_lidar.figures`:
 
 ![Bits per point per lidar](docs/figures/bits_per_point.png)
-
-A larger bound gives smaller files, and the error of every point stays within the bound:
 
 <p>
   <img src="docs/figures/bits_vs_bound.png" alt="Bits per point against the bound" width="49%">
   <img src="docs/figures/errors.png" alt="The error of every point" width="49%">
 </p>
 
-**Why do these numbers differ from the paper?** The figures above are a quick sample of 5 sweeps per lidar, so that
-anyone can make them again. The paper measures many more sweeps on fixed test splits. The size of a sweep depends on
-the scene (open roads, dense cities, vegetation), so the numbers differ a little. Spindle is the same: this code gives
-byte-identical output to the code of the paper. Through 123D the numbers differ for other reasons, see
-[below](#why-the-sizes-in-123d-differ).
+These are a small sample, so they differ a little from the paper, which measures many more sweeps on fixed test
+splits. The code is the same: it gives byte-identical output to the code of the paper.
 
 ## 123D
-[123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. `spindle_lidar/py123d_codec.py`
-adds Spindle as a lidar codec of py123d 0.7.0, without changing 123D:
+[123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar
+codec of py123d 0.7.0 (`pip install -e ".[py123d]"`):
 ```python
 from spindle_lidar import py123d_codec
 
@@ -134,53 +122,30 @@ py123d_codec.install()                                    # Once, before 123D wr
 writer_config = py123d_codec.log_writer_config(bound=0.02)
 ```
 Pass `writer_config` where 123D takes its `LogWriterConfig`. The reader of 123D then decodes Spindle sweeps by itself.
-Install it with `pip install -e ".[py123d]"`. The adapter covers the four datasets of 123D with a tested lidar:
-nuScenes, KITTI-360, Argoverse 2 and Waymo. It gives back every row of 123D with all its features. Whatever Spindle does
-not code itself, such as the four short-range lidars of Waymo, is stored next to the payload within the same bound.
-
-- nuScenes: with `near='keep'` (the default) the points within 1 m of the sensor are stored as well.
-- Argoverse 2: points with the same timestamp come back sorted by lidar and laser. Timestamps are kept within 1
-  microsecond.
-- Waymo: Spindle codes the top lidar from the original TFRecord file, and the decoder computes the points of 123D from
-  it, as the Waymo devkit does. Reading Waymo in 123D needs TensorFlow, but the Spindle decoder does not.
-
-The other datasets in the table above have no loader in 123D. Use the Spindle readers for them.
+This works for nuScenes, KITTI-360, Argoverse 2 and Waymo, and every row and feature of 123D comes back.
 
 ### Why the sizes in 123D differ
-The paper measures Spindle on the original data of each dataset. Through 123D a sweep is a little larger. The codec is
-the same, but 123D changes the data a bit, and the adapter stores what 123D needs to get every row and feature back.
-Bits per point at 2 cm, on 6 sweeps spread over each dataset (nuScenes: 294 sweeps of 3 scenes):
+Through 123D a sweep is a little larger than in the paper, because 123D changes the data and the adapter must give back
+everything that 123D stores. Bits per point at 2 cm on 6 sweeps of each dataset (nuScenes: 294 sweeps of 3 scenes):
 
 | Dataset | Original data | Through 123D | Why |
 |---|---|---|---|
-| KITTI-360 | 6.78 | 6.81 | A header of about 0.5 KB per sweep (configuration, bound, lidar pose, list of features). |
+| KITTI-360 | 6.78 | 6.81 | A header of about 0.5 KB per sweep. |
 | Argoverse 2 | 9.69 | 9.87 | The header, and 123D rounds the timestamps to microseconds, which code less well than the original nanoseconds. |
-| Waymo | 10.60 | 12.32 | Counted over all five lidars. The four short-range lidars (10% of the points) have no tested configuration and are stored on a grid within the bound (about 26 bits per point). The top lidar alone takes 10.71, because it is coded with a bound of 1.815 cm: 123D moves every point with the pose of the car at its firing time, and the points must still be within 2 cm after that. |
-| nuScenes | 4.93 | 4.97 (`near='drop'`), 7.29 (`near='keep'`) | Counted over the points the nuScenes devkit keeps. 123D also keeps the points within 1 m of the sensor. `near='keep'` stores them as well, `near='drop'` drops them like the devkit. |
+| Waymo | 10.60 | 12.32 | 123D includes four short-range lidars (10% of the points) without a tested configuration, stored at about 26 bits per point. The top lidar alone takes 10.71: 123D moves every point with the pose of the car, so Spindle codes it with a slightly tighter bound. |
+| nuScenes | 4.93 | 4.97 (`near='drop'`), 7.29 (`near='keep'`) | 123D keeps the points within 1 m of the sensor, which the nuScenes devkit removes. `near='keep'` (the default) stores them as well. |
 
-The Waymo intensity also differs slightly. Spindle keeps the ranks of the intensity on its own scale,
-255 tanh(intensity). 123D stores 255 times the intensity as 8 bits, which wraps around for the brightest returns.
-Compared with the 123D intensity, the rank correlation can therefore drop slightly below 0.98 (0.9797 at worst on our
-test frames).
+For Waymo, 123D stores the intensity as 8 bits, which wraps around for the brightest returns. Against this intensity
+the rank correlation of Spindle can be slightly below 0.98 (0.9797 at worst on our test frames).
 
 ## Tests
 ```
 python -m pytest tests
 ```
-The tests run on synthetic sweeps and need no data. They check the rules of the codec at several bounds, a pinned
-hash of the output, the command line, `fit`, the plot and the 123D adapter (if py123d is installed). They run on Linux,
-Windows and macOS for every push. To also test on real data, set `SPINDLE_DATA_<CONFIGURATION>` to the dataset folder,
-e.g. `SPINDLE_DATA_KITTI_HDL64E=/data/kitti/dataset/sequences`.
-
-The figures in this README are made with
-```
-python -m spindle_lidar.figures --out docs/figures --sweeps 5
-```
-using the same environment variables. Lidars without a folder are left out. `--plot-only` redraws the figures from
-`docs/figures/results.json`.
+The tests use synthetic sweeps and need no data. They run on Linux, Windows and macOS for every push. To test on a
+dataset, set `SPINDLE_DATA_<CONFIGURATION>` to its folder, e.g. `SPINDLE_DATA_KITTI_HDL64E=/data/kitti/dataset/sequences`.
 
 ## Citation
-If you use Spindle, please cite:
 ```bibtex
 @article{caesar2026spindle,
   title   = {The Spindle Lidar Codec: Point Cloud Compression for Spinning Lidars},
@@ -191,4 +156,4 @@ If you use Spindle, please cite:
 ```
 
 ## License
-Spindle is released under the [Apache License 2.0](LICENSE). The datasets keep their own licenses.
+Apache License 2.0, see [LICENSE](LICENSE). The datasets keep their own licenses.
