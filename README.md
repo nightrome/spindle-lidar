@@ -30,17 +30,18 @@ Spindle compresses the point clouds of spinning lidars. Every point stays within
 by default), in its original order, with its laser index and all other channels.
 A decoded sweep can therefore replace the original data, and labels that refer to points by their index stay valid.
 
-Why use Spindle (numbers at 2 cm on nuScenes, from the [paper](https://arxiv.org/abs/2611.37689)):
+Why use Spindle (numbers at 2 cm on nuScenes):
 - **About 30 times smaller than raw points.** The nuScenes lidar data takes 6.3 GB instead of 199 GB, with 33% fewer
   bits than G-PCC.
-- **Faster training from remote storage.** Over a 100 Mbit/s connection, reading every sweep of nuScenes once takes 8
-  minutes instead of 4.4 hours.
+- **About 5 times faster training from remote storage.** Over a 100 Mbit/s connection, raw points limit the training
+  of CenterPoint to 1.8 samples per second. With Spindle the GPU runs at its full speed of 9.2 samples per second.
 - **Fast decoding on the CPU.** A sweep decodes in 2 ms on one core, more than ten times faster than G-PCC. No GPU and
   no trained network.
-- **No loss in accuracy.** Segmentation and detection networks keep 99% of their accuracy on decoded data, without
-  retraining.
-- **Ready for your data.** Tested configurations for 13 lidars of 10 datasets, readers for each dataset as downloaded,
-  and an adapter for 123D.
+- **Negligible loss in accuracy.** Segmentation and detection networks keep 99% of their accuracy on decoded data,
+  without retraining.
+- **Works on 10 datasets.** nuScenes, KITTI, KITTI-360, Waymo, Argoverse 2, ONCE, View-of-Delft, Zenseact, MAN
+  TruckScenes and KITScenes, with 13 lidars in total. Spindle reads each dataset as downloaded and also works within
+  123D.
 
 ![Decoded sweeps of six lidars](docs/figures/gallery.png)
 
