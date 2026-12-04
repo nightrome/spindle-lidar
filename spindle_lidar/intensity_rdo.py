@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 The intensity RDO of Spindle: a choice of the encoder alone. The decoder and the payload format do not depend on it.

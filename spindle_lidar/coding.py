@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 StreamCoder: the codec of scan.py (ScanCoder) with better predictors and a choice of streams per sweep.

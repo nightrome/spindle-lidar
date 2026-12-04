@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 Spindle as a lidar codec of 123D (py123d 0.7.0), without changing 123D.

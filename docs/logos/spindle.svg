@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="96" viewBox="0 0 340 96">
+  <title>Spindle</title>
+  <!-- A spinning lidar seen from above: rings of points around the sensor and the sector it just scanned. -->
+  <g transform="translate(48 48)">
+    <path d="M0 0 L40 0 A40 40 0 0 0 20 -34.64 Z" fill="#D9822B" fill-opacity="0.22"/>
+    <line x1="0" y1="0" x2="40" y2="0" stroke="#D9822B" stroke-width="3" stroke-linecap="round"/>
+    <g fill="none" stroke="#8C959F" stroke-linecap="round" stroke-width="3.2">
+      <circle r="16" stroke-dasharray="0 6.28"/>
+      <circle r="26" stroke-dasharray="0 6.8"/>
+      <circle r="36" stroke-dasharray="0 7.54"/>
+    </g>
+    <g fill="none" stroke="#D9822B" stroke-linecap="round" stroke-width="3.6">
+      <path d="M16 0 A16 16 0 0 0 8 -13.86" stroke-dasharray="0 6.28"/>
+      <path d="M26 0 A26 26 0 0 0 13 -22.52" stroke-dasharray="0 6.8"/>
+      <path d="M36 0 A36 36 0 0 0 18 -31.18" stroke-dasharray="0 7.54"/>
+    </g>
+    <circle r="7" fill="#D9822B"/>
+  </g>
+  <text x="104" y="66" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="50" font-weight="700"
+        fill="#D9822B" letter-spacing="0.5">Spindle</text>
+</svg>

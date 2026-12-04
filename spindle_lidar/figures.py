@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 The figures of the README, made from real sweeps of the datasets. It needs matplotlib.

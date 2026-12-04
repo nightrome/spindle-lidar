@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 Find out how the files of a lidar are stored, and propose the section 'reader' and the fit options of its
@@ -252,7 +252,7 @@ def relative_root(root: str) -> str:
     :return: The relative root, or the root as it is.
     """
     base = readers.DEFAULT_ROOT.replace('\\', '/').rstrip('/')
-    if root.lower().startswith(base.lower() + '/'):
+    if base and root.lower().startswith(base.lower() + '/'):
         return root[len(base) + 1:]
     return root
 

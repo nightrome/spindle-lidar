@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 Synthetic sweeps for the tests: a spinning lidar in a simple scene (a ground plane and a wall around the car), stored
@@ -36,3 +36,14 @@ def kitti_like_sweep(histogram: np.ndarray, num_lasers: int = 64, firings: int =
         intensity = rng.choice(len(p), size=firings, p=p)
         rows.append(np.column_stack([x, y, z, intensity, np.full(firings, laser)])[keep])
     return {'points': np.concatenate(rows).astype(np.float32)}
+
+
+def write_kitti_bin(sweep: dict, path: str) -> None:
+    """
+    Store a sweep as KITTI does: x, y, z and the reflectance (0 to 1) as float32, without the laser index.
+    :param sweep: A sweep of kitti_like_sweep().
+    :param path: The file to write.
+    """
+    points = sweep['points'][:, :4].copy()
+    points[:, 3] /= 255.0
+    points.astype(np.float32).tofile(path)

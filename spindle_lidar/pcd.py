@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 PCD files (binary and binary_compressed with LZF), as stored by TruckScenes. The main functions are lzf_decompress()

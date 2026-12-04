@@ -1,4 +1,4 @@
-# Spindle, a lidar codec for spinning lidars. Apache License 2.0, see LICENSE.
+# Copyright 2026 Holger Caesar. Licensed under the Apache License 2.0, see LICENSE.
 
 """
 The top lidar of the Waymo Open Dataset (v1.4, the official TFRecord files of the segments), read without TensorFlow:

@@ -8,7 +8,9 @@ version = "1.0.0"
 description = "Spindle, a lidar codec for spinning lidars: every point within a bound, in its order, with all channels."
 readme = "README.md"
 license = {text = "Apache-2.0"}
-requires-python = ">=3.9"
+authors = [{name = "Holger Caesar"}]
+requires-python = ">=3.10"
+keywords = ["lidar", "point cloud", "compression", "codec", "autonomous driving"]
 # zstandard is pinned: its output is part of the payload, so another version may give other bytes.
 dependencies = [
     "numpy>=1.22",
@@ -23,6 +25,10 @@ datasets = ["pyarrow>=10", "laspy>=2"]
 plot = ["matplotlib>=3.5"]
 py123d = ["py123d==0.7.0"]
 test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/nightrome/spindle-lidar"
+Paper = "https://arxiv.org/abs/2611.37689"
 
 [project.scripts]
 spindle = "spindle_lidar.__main__:main"

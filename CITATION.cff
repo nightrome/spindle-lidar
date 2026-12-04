@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use Spindle, please cite the paper below."
+title: "Spindle"
+type: software
+authors:
+  - family-names: Caesar
+    given-names: Holger
+    affiliation: "Delft University of Technology"
+license: Apache-2.0
+repository-code: "https://github.com/nightrome/spindle-lidar"
+preferred-citation:
+  type: article
+  title: "The Spindle Lidar Codec: Point Cloud Compression for Spinning Lidars"
+  authors:
+    - family-names: Caesar
+      given-names: Holger
+      affiliation: "Delft University of Technology"
+  journal: "arXiv preprint arXiv:2611.37689"
+  year: 2026
+  url: "https://arxiv.org/abs/2611.37689"
