@@ -40,8 +40,8 @@ Why use Spindle (numbers at 2 cm on nuScenes):
 - **Negligible loss in accuracy.** Segmentation and detection networks keep 99% of their accuracy on decoded data,
   without retraining.
 - **Works on 10 datasets.** nuScenes, KITTI, KITTI-360, Waymo, Argoverse 2, ONCE, View-of-Delft, Zenseact, MAN
-  TruckScenes and KITScenes, with 13 lidars in total. Spindle reads each dataset as downloaded and also works within
-  123D.
+  TruckScenes and KITScenes, with 13 lidars in total. Spindle reads the original data of each dataset as downloaded.
+  It can also be used within 123D, but does not need it.
 
 ![Decoded sweeps of six lidars](docs/figures/gallery.png)
 
@@ -92,8 +92,8 @@ decoded = api.decode(data)                       # {'points': <N, 5>, 'extra': {
 | `zod_file` | all three lidars of a ZOD sweep | Zenseact Open Dataset | the dataset folder, with `single_frames` |
 | `truckscenes_pandar64` | Hesai Pandar64 | MAN TruckScenes | `samples`, with `LIDAR_LEFT` |
 | `truckscenes_top_front` | 64-beam lidar | MAN TruckScenes | `samples`, with `LIDAR_TOP_FRONT` |
-| `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the folder of the logs |
-| `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the folder of the logs |
+| `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
+| `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
 
 Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps.
 
@@ -101,7 +101,8 @@ For another spinning lidar, `spindle fit /data/my_lidar/sweeps --name my_lidar` 
 sweeps. We have not tested such configurations, so please check the results on your own data.
 
 ## Results
-Bits per point at 2 cm on 5 sweeps of each dataset, made with `python -m spindle_lidar.figures`:
+Bits per point at 2 cm, made with `python -m spindle_lidar.figures` from sweeps spread over each dataset (5 per lidar,
+KITScenes VLS-128: one sweep from each of 64 logs):
 
 ![Bits per point per lidar](docs/figures/bits_per_point.png)
 
@@ -126,15 +127,18 @@ Pass `writer_config` where 123D takes its `LogWriterConfig`. The reader of 123D 
 This works for nuScenes, KITTI-360, Argoverse 2 and Waymo, and every row and feature of 123D comes back.
 
 ### Why the sizes in 123D differ
-Through 123D a sweep is a little larger than in the paper, because 123D changes the data and the adapter must give back
+Through 123D some sweeps are larger than in the paper, because 123D changes the data and the adapter must give back
 everything that 123D stores. Bits per point at 2 cm on 6 sweeps of each dataset (nuScenes: 294 sweeps of 3 scenes):
 
 | Dataset | Original data | Through 123D | Why |
 |---|---|---|---|
-| KITTI-360 | 6.78 | 6.81 | A header of about 0.5 KB per sweep. |
-| Argoverse 2 | 9.69 | 9.87 | The header, and 123D rounds the timestamps to microseconds, which code less well than the original nanoseconds. |
-| Waymo | 10.60 | 12.32 | 123D includes four short-range lidars (10% of the points) without a tested configuration, stored at about 26 bits per point. The top lidar alone takes 10.71: 123D moves every point with the pose of the car, so Spindle codes it with a slightly tighter bound. |
-| nuScenes | 4.93 | 4.97 (`near='drop'`), 7.29 (`near='keep'`) | 123D keeps the points within 1 m of the sensor, which the nuScenes devkit removes. `near='keep'` (the default) stores them as well. |
+| KITTI-360 | 6.79 | 6.79 | |
+| Argoverse 2 | 9.70 | 9.82 | 123D rounds the timestamps to microseconds, which code less well than the original nanoseconds. |
+| Waymo | 10.58 | 12.28 | 123D includes four short-range lidars (10% of the points) without a tested configuration, stored at about 26 bits per point. The top lidar alone takes 10.71: 123D moves every point with the pose of the car, so Spindle codes it with a slightly tighter bound. |
+| nuScenes | 4.97 | 4.97 (`near='drop'`), 7.28 (`near='keep'`) | 123D keeps the points within 1 m of the sensor, which the nuScenes devkit removes. `near='keep'` (the default) stores them as well. |
+
+The sizes leave out a fixed header of 140 to 700 bytes per sweep (the configuration, the bound, the pose of the lidar
+and the list of features), which the reader of 123D needs because it gets only the stored bytes of a sweep.
 
 For Waymo, 123D stores the intensity as 8 bits, which wraps around for the brightest returns. Against this intensity
 the rank correlation of Spindle can be slightly below 0.98 (0.9797 at worst on our test frames).

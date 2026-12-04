@@ -91,6 +91,8 @@ def list_sweeps(reader: dict) -> List[str]:
     if fmt == 'nuscenes_grid':
         return sorted(glob.glob(os.path.join(root, 'samples', 'LIDAR_TOP', '*.pcd.bin')) +
                       glob.glob(os.path.join(root, 'sweeps', 'LIDAR_TOP', '*.pcd.bin')))
+    if fmt == 'kitscenes_parquet' and not os.path.isdir(os.path.join(root, reader['folders'][0])):
+        return list_kitscenes(reader)
     if fmt in ('bin_xyzi', 'kitscenes_parquet', 'pcd'):
         ext = {'bin_xyzi': '.bin', 'kitscenes_parquet': '.parquet', 'pcd': '.pcd'}[fmt]
         folders = sorted({f for pattern in reader['folders'] for f in glob.glob(os.path.join(root, pattern))})
@@ -287,15 +289,37 @@ def tar_index(path: str, folder: str = 'lidar_top') -> dict:
     return members
 
 
+def list_kitscenes(reader: dict) -> List[str]:
+    """
+    The logs of KITScenes in its official layout, data/<split>/<log>.tar, or as extracted folders <log>/lidar_top. A
+    sweep is the log, and kitscenes_source() reads its middle sweep: listing every sweep of the 700 logs would mean
+    reading the index of every tar.
+    :param reader: The section 'reader' of a configuration.
+    :return: The tars and folders, sorted.
+    """
+    root = root_of(reader)
+    tars = glob.glob(os.path.join(root, 'data', '*', '*.tar'))
+    folders = [os.path.dirname(f) for f in glob.glob(os.path.join(root, '*', reader['folders'][0], ''))]
+    return sorted(tars + [os.path.join(f, reader['folders'][0]) for f in folders])
+
+
 def kitscenes_source(sweep: str):
     """
     The file of a KITScenes sweep: a path, or for a sweep in the tar of its log '<tar>#<member>' (the tar relative to
     the folder of datasets, e.g. 'kitscenes/data/val/<log>.tar#<log>/lidar_top/0000000000.parquet'), read directly from
-    the tar: only that member is read (tar_index()).
+    the tar: only that member is read (tar_index()). For a log of list_kitscenes() (a tar or a folder), its middle
+    sweep.
     :param sweep: The sweep.
     :return: The path, or the bytes of the member as a file object.
     """
     import io
+    if os.path.isdir(sweep):
+        return os.path.join(sweep, spread(sorted(f for f in os.listdir(sweep) if f.endswith('.parquet')), 1, 0.5)[0])
+    if sweep.endswith('.tar'):
+        members = sorted(m for m in tar_index(sweep, 'lidar_top') if m.endswith('.parquet'))
+        if not members:
+            raise FileNotFoundError('{} has no lidar_top sweep'.format(sweep))
+        sweep = sweep + '#' + spread(members, 1, 0.5)[0]
     if '#' not in sweep:
         return sweep
     path, member = sweep.split('#', 1)

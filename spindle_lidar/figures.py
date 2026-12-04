@@ -78,8 +78,8 @@ def measure(name: str, root: str, num_sweeps: int, bounds: List[float], keep: Op
         except OSError as e:         # A file that cannot be read (e.g. a network folder that drops out).
             print('{}: cannot read {} ({})'.format(name, path, e), flush=True)
             sweep = None
-        if sweep is None:
-            continue
+        if sweep is None or sweep.get('config', name) != name:
+            continue                 # Missing, or a sweep of the other lidar of the dataset (KITScenes).
         original = sweep.get('original', sweep['points'])
         total_points += len(original)
         num_read += 1
@@ -135,6 +135,8 @@ def plot_bounds(results: dict, out: str) -> None:
     """ The size against the bound for a few lidars, with a label at the end of every line. """
     import matplotlib.pyplot as plt
     names = [n for n in CURVE_LIDARS if n in results]
+    if not names:
+        return
     fig, ax = plt.subplots(figsize=(8, 4.6), facecolor=SURFACE)
     ends = []
     for k, name in enumerate(names):

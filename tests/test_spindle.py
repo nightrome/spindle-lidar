@@ -167,7 +167,7 @@ def test_dataset(name):
     assert sweeps, 'no sweep found in ' + root
     for path in sweeps[::max(1, len(sweeps) // 3)][:3]:
         sweep = api.read_sweep(config, path, root)
-        if sweep is None:
+        if sweep is None or sweep.get('config', name) != name:
             continue
         out = api.decode(api.encode(config, sweep, BOUND))
         original = sweep.get('original', sweep['points'])
