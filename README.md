@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/nightrome/spindle-lidar/actions/workflows/tests.yml"><img src="https://github.com/nightrome/spindle-lidar/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://pypi.org/project/spindle-lidar/"><img src="https://img.shields.io/pypi/v/spindle-lidar.svg" alt="PyPI"></a>
   <a href="https://arxiv.org/abs/2611.37689"><img src="https://img.shields.io/badge/arXiv-2611.37689-b31b1b.svg" alt="arXiv"></a>
   <a href="https://github.com/nightrome/spindle-lidar/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
@@ -46,11 +47,16 @@ the other channels. The number after each bar is the compression ratio over the 
 
 ## Installation
 ```
+pip install spindle-lidar
+```
+The extra `datasets` adds the readers of Argoverse 2, KITScenes and LAZ files, and `plot` the figures, e.g.
+`pip install "spindle-lidar[datasets,plot]"`. To run the tests, the tutorial notebook or the scripts in `tools`, install
+from source instead:
+```
 git clone https://github.com/nightrome/spindle-lidar.git
 cd spindle-lidar
 pip install -e ".[datasets,plot,test]"
 ```
-The extra `datasets` installs the readers of Argoverse 2, KITScenes and LAZ files, `plot` the figures and `test` the tests.
 The first call compiles the codec with numba, which takes about a minute.
 
 ## Getting started
@@ -178,7 +184,7 @@ per point, nuScenes 5.59 instead of 5.04), and 8 of the 13 lidars are within 5%.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar
-codec of py123d 0.7.0 (`pip install -e ".[py123d]"`):
+codec of py123d 0.7.0 (`pip install "spindle-lidar[py123d]"`):
 ```python
 from spindle_lidar import py123d_codec
 
