@@ -140,7 +140,8 @@ the paper. To reproduce the numbers of the paper, code the same sweeps with
 python tools/reproduce_paper.py --lidar kitti_hdl64e --root /data/kitti/dataset/sequences
 ```
 It compares every sweep with the size that the paper measured. For ZOD the script may code another sweep of the same
-frame than the paper, see the script.
+frame than the paper (see the script). On our copy of ZOD it gives 7.48 and 6.33 bits per point, the paper 7.48 and
+6.32.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar
