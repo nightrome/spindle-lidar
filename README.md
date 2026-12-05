@@ -26,28 +26,23 @@
   </a>
 </p>
 
-Spindle compresses the point clouds of spinning lidars. Every point stays within an error bound that you choose (2 cm
-by default), with its laser index and all other channels, in the order of the original data.
+Spindle compresses the point clouds of spinning lidars, such as the lidars of nuScenes, KITTI and Waymo.
+You choose an error bound, 2 cm by default, and every decoded point lies within this distance of the original point.
+All points are kept in their original order, with their laser index, intensity and all other channels.
 A decoded sweep can therefore replace the original data, and labels that refer to points by their index stay valid.
 
-Why use Spindle (numbers at 2 cm on nuScenes):
-- **About 30 times smaller than raw points.** The nuScenes lidar data takes 6.3 GB instead of 199 GB, with 33% fewer
-  bits than G-PCC.
-- **About 5 times faster training from remote storage.** Over a 100 Mbit/s connection, raw points limit the training
-  of CenterPoint to 1.8 samples per second. With Spindle the GPU runs at its full speed of 9.2 samples per second.
-- **Fast decoding on the CPU.** A sweep decodes in 2 ms on one core, more than ten times faster than G-PCC. No GPU and
-  no trained network.
-- **Negligible loss in accuracy.** Segmentation and detection networks keep 99% of their accuracy on decoded data,
-  without retraining.
-- **Works on 10 datasets.** nuScenes, KITTI, KITTI-360, Waymo, Argoverse 2, ONCE, View-of-Delft, Zenseact, MAN
-  TruckScenes and KITScenes, with 13 lidars in total. Spindle reads the original data of each dataset as downloaded.
-  It can also be used within 123D, but does not need it.
+On nuScenes the lidar data takes 6.3 GB instead of 199 GB, and a sweep decodes in 2 ms on one CPU core.
+For the geometry Spindle needs 20% fewer bits than PACE, the published codec with the fewest bits, and 33% fewer than
+G-PCC, the point cloud standard of MPEG (see the [comparison](#comparison-with-other-codecs) below).
+Networks for segmentation and detection keep 99% of their accuracy on the decoded data, without retraining.
+When the data is read from remote storage over 100 Mbit/s, CenterPoint trains at 9.2 instead of 1.8 samples per
+second, the full speed of the GPU.
 
-![Decoded sweeps of six lidars](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/gallery.png)
+![Figure 1 of the paper](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/teaser.png)
 
-## News
-- **Dec 2026:** Code released.
-- **Nov 2026:** Paper on [arXiv](https://arxiv.org/abs/2611.37689).
+*Figure 1 of the paper.* (a) Bits per point of 13 lidars in 10 datasets at 2 cm, split into geometry, intensity and
+the other channels. The number after each bar is the compression ratio over the original data.
+(b) Geometry bits per point on nuScenes and the share of points that each codec returns. (c) Decoding time per sweep.
 
 ## Installation
 ```
@@ -55,16 +50,18 @@ git clone https://github.com/nightrome/spindle-lidar.git
 cd spindle-lidar
 pip install -e ".[datasets,plot,test]"
 ```
+The extra `datasets` installs the readers of Argoverse 2, KITScenes and LAZ files, `plot` the figures and `test` the tests.
 The first call compiles the codec with numba, which takes about a minute.
 
 ## Getting started
 From the command line:
 ```
-spindle lidars                                                   # The lidars with a tested configuration
+spindle lidars                       # The lidars with a tested configuration
 spindle encode kitti_hdl64e /data/kitti/dataset/sequences/00/velodyne/000000.bin -o 000000.spdl
-spindle decode 000000.spdl -o 000000.npy                         # x, y, z, intensity, laser as float32
+spindle decode 000000.spdl -o 000000.npy
 spindle plot kitti_hdl64e /data/kitti/dataset/sequences/00/velodyne/000000.bin -o sweep.png
 ```
+The decoded `.npy` holds x, y, z, intensity and the laser index as float32.
 `--bound` sets the error bound in meters, e.g. `--bound 0.04` for 4 cm.
 
 From Python:
@@ -73,21 +70,33 @@ from spindle_lidar import api
 
 config = api.load_config('kitti_hdl64e')
 sweep = api.read_sweep(config, '/data/kitti/dataset/sequences/00/velodyne/000000.bin')
-data = api.encode(config, sweep, bound=0.02)     # bytes
-decoded = api.decode(data)                       # {'points': <N, 5>, 'extra': {...}, 'lidar': ..., 'bound': ...}
+data = api.encode(config, sweep, bound=0.02)    # bytes
+decoded = api.decode(data)                      # A dict with 'points' (N x 5), 'extra', 'lidar' and 'bound'
 ```
-The [tutorial notebook](https://github.com/nightrome/spindle-lidar/blob/main/notebooks/tutorial.ipynb) goes through these steps on a KITTI sweep and checks what was kept.
+The [tutorial notebook](https://github.com/nightrome/spindle-lidar/blob/main/notebooks/tutorial.ipynb) goes through
+these steps on a KITTI sweep and checks what was kept.
 
 ## How it works
 A spinning lidar fires its lasers in a fixed pattern, so most of a sweep follows from a short description of the
-sensor. Spindle codes this description once per lidar and, per point, only what the description does not predict.
+sensor. Spindle measures this description from a few sweeps, stores it once per lidar, and per point codes only what
+the description does not predict.
 
 ![How Spindle codes a sweep](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/pipeline.png)
 
-The [paper](https://arxiv.org/abs/2611.37689) explains each step. The byte layout of a Spindle file is described in
-[docs/FORMAT.md](https://github.com/nightrome/spindle-lidar/blob/main/docs/FORMAT.md).
+Every point is a cell in a grid of firings and lasers (1), so the order of the points and their laser index cost no
+bits. The sensor model (2) gives the direction of each cell from the angles of the lasers and the rotation of the
+sensor, which leaves the range and two small corrections per point. These are quantized with steps that follow from
+the bound (3), predicted from earlier points of the scan (4) and written with an adaptive arithmetic coder (6).
+The intensity is coded in levels that keep the ranking of the returns (5), and other channels, such as timestamps or
+second returns, are coded as extra streams. Before it returns, the encoder decodes its own output and checks the bound.
+The [paper](https://arxiv.org/abs/2611.37689) explains each step, and
+[docs/FORMAT.md](https://github.com/nightrome/spindle-lidar/blob/main/docs/FORMAT.md) describes the byte layout of a
+Spindle file.
 
 ## Supported lidars
+Spindle comes with a tested configuration for 13 lidars in 10 datasets, and reads the data of each dataset as it is
+downloaded.
+
 | Configuration | Lidar | Dataset | Folder to give |
 |---|---|---|---|
 | `nuscenes_hdl32e` | Velodyne HDL-32E | nuScenes | the nuScenes folder, with `samples/LIDAR_TOP` and `sweeps/LIDAR_TOP` |
@@ -105,43 +114,67 @@ The [paper](https://arxiv.org/abs/2611.37689) explains each step. The byte layou
 | `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
 | `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
 
-Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps. Argoverse 2
-and Zenseact store points of the same time in no fixed order, so Spindle sorts these points by lidar and laser.
-
 To list the sweeps of a dataset, give its folder: `api.list_sweeps(config, '/data/kitti/dataset/sequences')`.
+Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps.
+Argoverse 2 and Zenseact store points of the same time in no fixed order, so Spindle sorts these points by lidar and
+laser.
 
-For another spinning lidar, `spindle fit /data/my_lidar/sweeps --name my_lidar` writes `my_lidar.json` to the current
-folder from a few sweeps. Use it with `spindle encode my_lidar.json <sweep>` and
+![Decoded sweeps of six lidars](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/gallery.png)
+
+### Other lidars
+For another spinning lidar, `spindle fit /data/my_lidar/sweeps --name my_lidar` measures a configuration from a few
+sweeps and writes it to `my_lidar.json` in the current folder. Use it with `spindle encode my_lidar.json <sweep>` and
 `spindle decode <file.spdl> --config my_lidar.json`, or in Python with `api.load_config('my_lidar.json')`.
 We have not tested such configurations, so please check the results on your own data.
 
-**Limitations.** Spindle is made for single sweeps of spinning lidars. It does not code solid-state lidars or point
-clouds merged from several sweeps. A payload made with a configuration of `spindle fit` can only be decoded with that
-configuration file. There is no decoder outside this package yet.
+### Limitations
+Spindle is made for single sweeps of spinning lidars. It does not code solid-state lidars or point clouds merged from
+several sweeps. A file made with a configuration of `spindle fit` can only be decoded with that configuration file.
+There is no decoder outside this package yet.
 
-## Results
-Bits per point at 2 cm, made with `python -m spindle_lidar.figures` from sweeps spread over each dataset (5 per lidar,
-KITScenes VLS-128: one sweep from each of 64 logs):
+## Comparison with other codecs
+The table comes from the paper, which compares more codecs. Every codec codes the same 300 keyframes of the nuScenes
+test split with its setting for a 2 cm bound. RENO, AnyPcc and PACE code only the geometry, while zstd, LAZ and
+Cloudini code all channels together.
 
-![Bits per point per lidar](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/bits_per_point.png)
+| Codec | Max. error (cm) | Points kept (%) | Ordered | Geometry (bits per point) | All channels (bits per point) | Decode (ms) | Device |
+|---|---:|---:|:---:|---:|---:|---:|---|
+| Raw points (float32) | 0.00 | 100.0 | yes | 96.00 | 160.00 | 0 | |
+| zstd | 0.00 | 100.0 | yes | | 93.31 | 0.5 | CPU |
+| LAZ | 1.73 | 100.0 | yes | | 27.77 | 6 | CPU |
+| Cloudini | 1.99 | 100.0 | yes | | 22.53 | 0.9 | CPU |
+| G-PCC, octree | 1.99 | 100.0 | no | 10.25 | 14.25 | 41 | CPU |
+| RENO, retrained on nuScenes | 1.99 | 98.5 | no | 7.68 | | 36 | GPU |
+| AnyPcc | 1.99 | 98.5 | no | 6.95 | | 154 | GPU |
+| PACE, autoregressive | 1.94 | 99.998 | no | 4.72 | | 23,852 | GPU |
+| G-PCC, predictive | 1.74 | 100.0 | no | 5.60 | 9.68 | 29 | CPU |
+| Spindle | 1.99 | 100.0 | yes | 3.77 | 5.03 | 2 | CPU |
+
+The codecs that keep the order of the points, such as LAZ and Cloudini, need more than four times the bits of Spindle.
+All others return the points in an order of their own, and RENO, AnyPcc and PACE also drop points and need a GPU.
+Of these, PACE needs the fewest geometry bits, and Spindle needs 20% fewer. The predictive mode of G-PCC, the point
+cloud standard of MPEG, is the closest fast codec. Spindle needs 33% fewer bits and decodes more than ten times faster.
+
+## Reproducing the paper
+This code gives byte-identical output to the code of the paper. To reproduce the numbers of the paper, code the same
+sweeps with
+```
+python tools/reproduce_paper.py --lidar kitti_hdl64e --root /data/kitti/dataset/sequences
+```
+The script compares every sweep with the size that the paper measured. Like the paper, it counts the payload without
+the header of a file. The paper uses 1,000 sweeps per lidar, drawn at random over all sequences, and for nuScenes all
+6,008 keyframes of the test split. For ZOD the script may code another sweep of the same frame than the paper (see the
+script). On our copy of ZOD it gives 7.48 and 6.33 bits per point, the paper 7.48 and 6.32.
+
+The figures below are made with `python -m spindle_lidar.figures` from 5 sweeps per lidar (KITScenes VLS-128: one
+sweep from each of 64 logs). The size of a sweep depends on the scene, as open roads, dense traffic and vegetation give
+different sizes. With 5 sweeps the sizes therefore differ from the paper by up to 13% (ONCE 6.74 instead of 5.98 bits
+per point, nuScenes 5.59 instead of 5.04), and 8 of the 13 lidars are within 5%.
 
 <p>
   <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/bits_vs_bound.png" alt="Bits per point against the bound" width="49%">
   <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/errors.png" alt="The error of every point" width="49%">
 </p>
-
-**Why these numbers differ from the paper.** The size of a sweep depends on the scene: open roads, dense traffic and
-vegetation give different sizes. With 5 sweeps per lidar the figures therefore differ from the paper by up to 13%
-(ONCE 6.74 instead of 5.98, nuScenes 5.59 instead of 5.04), and 8 of the 13 lidars are within 5%. The paper measures
-1,000 sweeps per lidar, drawn at random over all sequences (for nuScenes all 6,008 keyframes of the test split), and
-counts the payload without the header of a file. The code is the same: it gives byte-identical output to the code of
-the paper. To reproduce the numbers of the paper, code the same sweeps with
-```
-python tools/reproduce_paper.py --lidar kitti_hdl64e --root /data/kitti/dataset/sequences
-```
-It compares every sweep with the size that the paper measured. For ZOD the script may code another sweep of the same
-frame than the paper (see the script). On our copy of ZOD it gives 7.48 and 6.33 bits per point, the paper 7.48 and
-6.32.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar
@@ -180,6 +213,7 @@ The tests use synthetic sweeps and need no data. They run on Linux, Windows and 
 dataset, set `SPINDLE_DATA_<CONFIGURATION>` to its folder, e.g. `SPINDLE_DATA_KITTI_HDL64E=/data/kitti/dataset/sequences`.
 
 ## Citation
+Please use the following citation when referencing Spindle:
 ```bibtex
 @article{caesar2026spindle,
   title   = {The Spindle Lidar Codec: Point Cloud Compression for Spinning Lidars},
