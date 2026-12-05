@@ -3,7 +3,8 @@
 """
 Make the configuration of a new lidar from a few of its sweeps, in one command. describe.inspect() finds out how the
 files are stored, fit() fits the tables of the lidar on a few sweeps (the table sweeps), and setup() writes
-configs/<name>.json. There is no hand tuning: every choice is made by a fixed rule on the files and the table sweeps.
+<name>.json (to the current folder by default). There is no hand tuning: every choice is made by a fixed rule on the
+files and the table sweeps.
 A configuration made by fit is for a lidar we did not test, so check the results on your own sweeps.
 
 describe.py writes the sections 'name', 'lidar', 'reader' (how to read the files, see readers.py), 'grid'
@@ -637,7 +638,7 @@ def decodes(config: spindle.LidarConfig, sweeps: list, tol: float = 0.04) -> boo
     return True
 
 
-def setup(inputs: list, name: str, out_dir: str = spindle.CONFIG_DIR, dataset: str = '') -> list:
+def setup(inputs: list, name: str, out_dir: str = '.', dataset: str = '') -> list:
     """
     Inspect the files of a new lidar, fit its tables and write its configuration(s).
     :param inputs: Folders, files or glob patterns of the sweeps.
@@ -673,17 +674,25 @@ def main() -> None:
                                                   'configuration file to fit again.')
     parser.add_argument('--name', default=None, help='The name of the configuration (default: the last folder name).')
     parser.add_argument('--dataset', default='', help='The name of the dataset (for information).')
-    parser.add_argument('--out', default=None, help='Where to write: a folder for a new lidar (default configs/), a '
-                                                    'file when fitting a configuration again.')
+    parser.add_argument('--out', default=None, help='Where to write: a folder for a new lidar (default: the current '
+                                                    'folder), a file when fitting a configuration again.')
     args = parser.parse_args()
+    if not args.inputs:
+        parser.error('give the folders, files or glob patterns of the sweeps')
     if len(args.inputs) == 1 and args.inputs[0].endswith('.json'):
         with open(args.inputs[0]) as f:
             seed = json.load(f)
         config = fit(seed)
         out = args.out or args.inputs[0]
     else:
-        name = args.name or os.path.basename(os.path.normpath(args.inputs[0])).lower()
-        for path in setup(args.inputs, name, args.out or spindle.CONFIG_DIR, args.dataset):
+        name = args.name
+        if not name:
+            # The last folder of the first input without wildcards.
+            folder = args.inputs[0]
+            while any(c in folder for c in '*?['):
+                folder = os.path.dirname(folder)
+            name = os.path.basename(os.path.normpath(folder)).lower() or 'my_lidar'
+        for path in setup(args.inputs, name, args.out or '.', args.dataset):
             print('Wrote {} ({} bytes)'.format(path, os.path.getsize(path)))
         return
     config.save(out)

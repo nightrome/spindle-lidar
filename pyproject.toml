@@ -20,8 +20,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Readers of Argoverse 2 and KITScenes (pyarrow) and of LAS files (laspy).
-datasets = ["pyarrow>=10", "laspy>=2"]
+# Readers of Argoverse 2 and KITScenes (pyarrow) and of LAZ files (laspy with lazrs).
+datasets = ["pyarrow>=10", "laspy[lazrs]>=2"]
 plot = ["matplotlib>=3.5"]
 py123d = ["py123d==0.7.0"]
 test = ["pytest>=7"]
@@ -37,4 +37,4 @@ spindle = "spindle_lidar.__main__:main"
 packages = ["spindle_lidar"]
 
 [tool.setuptools.package-data]
-spindle_lidar = ["configs/*.json", "tables/*.npz"]
+spindle_lidar = ["configs/*.json"]

@@ -27,7 +27,7 @@
 </p>
 
 Spindle compresses the point clouds of spinning lidars. Every point stays within an error bound that you choose (2 cm
-by default), in its original order, with its laser index and all other channels.
+by default), with its laser index and all other channels, in the order of the original data.
 A decoded sweep can therefore replace the original data, and labels that refer to points by their index stay valid.
 
 Why use Spindle (numbers at 2 cm on nuScenes):
@@ -95,10 +95,19 @@ decoded = api.decode(data)                       # {'points': <N, 5>, 'extra': {
 | `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
 | `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
 
-Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps.
+Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps. Argoverse 2
+and Zenseact store points of the same time in no fixed order, so Spindle sorts these points by lidar and laser.
 
-For another spinning lidar, `spindle fit /data/my_lidar/sweeps --name my_lidar` writes a configuration from a few
-sweeps. We have not tested such configurations, so please check the results on your own data.
+To list the sweeps of a dataset, give its folder: `api.list_sweeps(config, '/data/kitti/dataset/sequences')`.
+
+For another spinning lidar, `spindle fit /data/my_lidar/sweeps --name my_lidar` writes `my_lidar.json` to the current
+folder from a few sweeps. Use it with `spindle encode my_lidar.json <sweep>` and
+`spindle decode <file.spdl> --config my_lidar.json`, or in Python with `api.load_config('my_lidar.json')`.
+We have not tested such configurations, so please check the results on your own data.
+
+**Limitations.** Spindle is made for single sweeps of spinning lidars. It does not code solid-state lidars or point
+clouds merged from several sweeps. A payload made with a configuration of `spindle fit` can only be decoded with that
+configuration file. There is no decoder outside this package yet.
 
 ## Results
 Bits per point at 2 cm, made with `python -m spindle_lidar.figures` from sweeps spread over each dataset (5 per lidar,

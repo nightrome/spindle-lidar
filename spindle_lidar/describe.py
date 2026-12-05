@@ -49,7 +49,6 @@ from typing import List, Optional
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 from . import formats
 from . import readers
 
@@ -463,6 +462,9 @@ def laser_groups(xyz: np.ndarray, laser: np.ndarray) -> List[dict]:
             continue
         h = np.linalg.lstsq(np.column_stack([np.ones(m.sum()), rho[m]]), xyz[m, 2], rcond=None)[0][0]
         in_frame[k] = abs(h) < 1.0 and robust_spread(np.degrees(np.arctan2(xyz[m, 2] - h, rho[m]))) < 1.0
+        # A laser that only sees flat ground draws a circle, where any height fits: one elevation seen from the
+        # origin itself is enough.
+        in_frame[k] |= robust_spread(np.degrees(np.arctan2(xyz[m, 2], rho[m]))) < 1.0
     # Runs of fewer than 8 values join their neighbours (a few lasers that happen to fit).
     changed = True
     while changed and len(ids) > 8:

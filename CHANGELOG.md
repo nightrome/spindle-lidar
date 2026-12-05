@@ -1,0 +1,9 @@
+# Changelog
+
+## 1.0.0 (December 2026)
+First release, with the code of the paper
+[The Spindle Lidar Codec](https://arxiv.org/abs/2611.37689).
+- Encoder and decoder, with byte-identical payloads to the code of the paper.
+- Tested configurations of 13 lidars in 10 datasets, and readers of their original data.
+- `spindle fit` to make the configuration of another spinning lidar.
+- An adapter for 123D.

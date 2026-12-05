@@ -186,12 +186,23 @@ class LidarConfig:
         name = sweep.get('config')
         return self if name is None or name == self.name else LidarConfig.load(name)
 
+    def load_part(self, name: str) -> 'LidarConfig':
+        """
+        A configuration that this one names as a part (a file with lidars of several models): the file next to this
+        one if there is one (configurations made by fit are written side by side), else load(name).
+        """
+        if self.path:
+            sibling = os.path.join(os.path.dirname(self.path), name + '.json')
+            if os.path.exists(sibling):
+                return LidarConfig.load(sibling)
+        return LidarConfig.load(name)
+
     def size_bytes(self) -> int:
         """
         The size of the configuration: the side information of the codec. For a file with lidars of several models
         (section 'parts'): its file and the configuration files of its parts.
         """
-        parts = sum(LidarConfig.load(p['config']).size_bytes() for p in self.data.get('parts', []))
+        parts = sum(self.load_part(p['config']).size_bytes() for p in self.data.get('parts', []))
         return len(dumps(self.data).encode()) + parts
 
     def to_setup(self) -> scan.SensorSetup:
@@ -330,7 +341,7 @@ class SpindleCodec:
         self.poses_in_payload = config.get('lidar_poses') == 'payload'
         if 'parts' in config.data:
             self.lidar_poses = lidar_poses
-            self.parts = [(SpindleCodec(LidarConfig.load(p['config']), tol, intensity_rdo=intensity_rdo, blocks=blocks,
+            self.parts = [(SpindleCodec(config.load_part(p['config']), tol, intensity_rdo=intensity_rdo, blocks=blocks,
                                        threads=self.threads, sectors=sectors), int(p['lasers'][0]), int(p['lasers'][1]))
                           for p in config['parts']]
             return

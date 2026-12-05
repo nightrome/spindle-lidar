@@ -38,7 +38,6 @@ A lidar and its dataset are described by a SensorSetup:
   less than MIN_RHO (the number of levels is one byte of the payload).
 """
 
-import os
 import struct
 import time
 from dataclasses import dataclass, field
@@ -58,8 +57,6 @@ from . import mixing
 from . import kernels_decode as kernels
 from .kernels_encode import average_ranks, direction_fit
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-TABLES_DIR = os.path.join(HERE, 'tables')
 
 MASK_CONTEXTS = 16
 RANGE_CONTEXTS = 256
@@ -117,17 +114,6 @@ class SensorSetup:
                             intensity_levels=self.intensity_levels, placeholders=self.placeholders,
                             grid_divisor=self.grid_divisor, sort_azimuth=self.sort_azimuth, order_mode=self.order_mode,
                             fit_motion=self.fit_motion, elevation_wave=self.wave_table())
-
-    @classmethod
-    def load(cls, name: str, path: Optional[str] = None) -> 'SensorSetup':
-        """ Load the tables of a dataset from tables/<name>.npz. """
-        with np.load(path or os.path.join(TABLES_DIR, name + '.npz')) as f:
-            return cls(name, f['ring_of_row'].astype(np.int64), f['laser_tables'].astype(np.int64),
-                       f['order_key'].astype(np.float64), f['histogram'].astype(np.float64),
-                       f['vertical_offset'].astype(np.float64), int(f['intensity_levels']), bool(f['placeholders']),
-                       int(f['grid_divisor']), bool(f['sort_azimuth']), str(f['order_mode']),
-                       bool(f['fit_motion']) if 'fit_motion' in f.files else False,
-                       f['elevation_wave'].astype(np.float64) if 'elevation_wave' in f.files else None)
 
     def wave_table(self) -> np.ndarray:
         """ The elevation wave of every laser, zeros if there is none. """

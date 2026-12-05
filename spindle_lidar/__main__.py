@@ -4,10 +4,10 @@
 The command line of Spindle.
 
     spindle lidars                                            # The lidars with a tested configuration.
-    spindle encode <lidar> <sweep> [-o out.spdl] [--bound 0.02] [--root <folder of the dataset>]
+    spindle encode <lidar> <sweep> [-o out.spdl] [--bound 0.02]
     spindle decode <file.spdl> [-o out.npy]                   # The points x, y, z, intensity, laser as a npy file.
-    spindle plot <lidar> <sweep> [-o out.png] [--bound 0.02] [--root <folder of the dataset>]
-    spindle fit <folders, files or glob patterns of the sweeps> --name <name>   # A configuration for a new lidar.
+    spindle plot <lidar> <sweep> [-o out.png] [--bound 0.02]
+    spindle fit <folders, files or glob patterns of the sweeps> --name <name>   # Writes <name>.json.
 
 <lidar> is the name of a shipped configuration or the path of a configuration file. 'python -m spindle_lidar' works
 as well as 'spindle'.
@@ -16,7 +16,6 @@ as well as 'spindle'.
 import argparse
 import os
 import sys
-import time
 
 import numpy as np
 
@@ -26,35 +25,39 @@ from . import api
 def _read(args) -> tuple:
     """ Read the sweep of the arguments with the reader of its configuration. """
     config = api.load_config(args.lidar)
-    sweep = api.read_sweep(config, args.sweep, args.root)
+    sweep = api.read_sweep(config, args.sweep)
     if sweep is None:
         sys.exit('Cannot read {}'.format(args.sweep))
     return config, sweep
 
 
+def _name(sweep: str) -> str:
+    """ A name for the output of a sweep: its file name without extensions, with the frame of a Waymo sweep. """
+    path, _, frame = sweep.partition('#')
+    path = os.path.normpath(path)
+    name = os.path.basename(path).split('.')[0]
+    if os.path.isdir(path):
+        name = os.path.basename(os.path.dirname(path)) + '_' + name      # ZOD: <frame>/lidar_velodyne.
+    return name + ('_' + frame if frame else '')
+
+
 def _encode(args) -> None:
     config, sweep = _read(args)
-    start = time.perf_counter()
     data = api.encode(config, sweep, args.bound)
-    seconds = time.perf_counter() - start
-    out = args.out or os.path.splitext(os.path.basename(args.sweep.split('#')[0]))[0] + '.spdl'
+    out = args.out or _name(args.sweep) + '.spdl'
     with open(out, 'wb') as f:
         f.write(data)
     count = len(sweep.get('original', sweep['points']))
-    print('Wrote {}: {} points, {} bytes, {:.2f} bits per point, encoded in {:.2f} s'.format(
-        out, count, len(data), 8 * len(data) / count, seconds))
+    print('Wrote {}: {} points, {} bytes, {:.2f} bits per point'.format(out, count, len(data), 8 * len(data) / count))
 
 
 def _decode(args) -> None:
     with open(args.file, 'rb') as f:
         data = f.read()
-    start = time.perf_counter()
     out = api.decode(data, args.config)
-    seconds = time.perf_counter() - start
     path = args.out or os.path.splitext(args.file)[0] + '.npy'
     np.save(path, out['points'])
-    print('Wrote {}: {} points of {} within {} m, decoded in {:.3f} s'.format(
-        path, len(out['points']), out['lidar'], out['bound'], seconds))
+    print('Wrote {}: {} points of {} within {} m'.format(path, len(out['points']), out['lidar'], out['bound']))
     if out['extra']:
         print('Other channels: {} (in the payload, see api.decode())'.format(', '.join(sorted(out['extra']))))
 
@@ -85,9 +88,9 @@ def main() -> None:
                        ('plot', 'Plot a sweep before and after coding.')):
         sub = commands.add_parser(name, help=text)
         sub.add_argument('lidar', help='The name of a configuration (see spindle lidars) or a configuration file.')
-        sub.add_argument('sweep', help='The sweep: a file of the dataset (Waymo: <segment file>#<frame>).')
+        sub.add_argument('sweep', help='The sweep: a file of the dataset (Waymo: <segment file>#<frame>, ZOD: the '
+                                       'folder lidar_velodyne of a frame or the file in it).')
         sub.add_argument('--bound', type=float, default=0.02, help='The largest error of every point in meters.')
-        sub.add_argument('--root', default=None, help='The folder of the dataset, if the reader needs it.')
         sub.add_argument('-o', '--out', default=None, help='The output file.')
     sub = commands.add_parser('decode', help='Decode a Spindle file into a npy file.')
     sub.add_argument('file', help='The Spindle file.')
@@ -97,8 +100,11 @@ def main() -> None:
     if args.command == 'lidars':
         for name in api.lidars():
             print('{:24s} {}'.format(name, api.load_config(name).get('lidar', '')))
-    else:
+        return
+    try:
         {'encode': _encode, 'decode': _decode, 'plot': _plot}[args.command](args)
+    except (ValueError, FileNotFoundError, ImportError) as e:
+        sys.exit('Error: {}'.format(e))
 
 
 if __name__ == '__main__':

@@ -165,9 +165,7 @@ def sweep_from_top(top: dict, name: str) -> dict:
     :param top: The output of read_top().
     :param name: The name of the sweep.
     :return: A sweep as in readers.py, with 'column' (the column of every point), and the sizes of Waymo's storage
-             ('stored_range_image', 'stored_pose', 'zlib_range_intensity': the range and the intensity channels of the
-             range image alone, float32, compressed with zlib at level 6) and 'range_step' (the median step between
-             the ranges).
+             ('stored_range_image', 'stored_pose').
     """
     ri = top['range_image']
     width = ri.shape[1]
@@ -181,8 +179,5 @@ def sweep_from_top(top: dict, name: str) -> dict:
     intensity = np.round(255 * np.tanh(np.maximum(ri[rows, cols, 1].astype(np.float64), 0)))
     points = np.column_stack([xyz, intensity, rows]).astype(np.float32)
     keep = np.isfinite(points).all(axis=1)
-    two = np.ascontiguousarray(ri[..., :2], dtype='<f4')
     return {'name': name, 'points': points[keep], 'column': cols[keep].astype(np.int64),
-            'stored_range_image': top['stored_range_image'], 'stored_pose': top.get('stored_pose', 0),
-            'zlib_range_intensity': len(zlib.compress(two.tobytes(), 6)),
-            'range_step': float(np.median(np.diff(np.unique(ri[..., 0][valid]))))}
+            'stored_range_image': top['stored_range_image'], 'stored_pose': top.get('stored_pose', 0)}

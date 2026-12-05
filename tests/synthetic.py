@@ -47,3 +47,23 @@ def write_kitti_bin(sweep: dict, path: str) -> None:
     points = sweep['points'][:, :4].copy()
     points[:, 3] /= 255.0
     points.astype(np.float32).tofile(path)
+
+
+def write_pcd(sweep: dict, path: str) -> None:
+    """
+    Store a sweep as a binary PCD file with the fields x, y, z (float32), intensity (uint8) and ring (uint16), as many
+    lidar drivers write it.
+    :param sweep: A sweep of kitti_like_sweep().
+    :param path: The file to write.
+    """
+    points = sweep['points']
+    record = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('intensity', 'u1'), ('ring', '<u2')])
+    data = np.empty(len(points), dtype=record)
+    for i, name in enumerate(['x', 'y', 'z', 'intensity', 'ring']):
+        data[name] = points[:, i]
+    header = ('# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z intensity ring\nSIZE 4 4 4 1 2\n'
+              'TYPE F F F U U\nCOUNT 1 1 1 1 1\nWIDTH {0}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS {0}\n'
+              'DATA binary\n').format(len(points))
+    with open(path, 'wb') as f:
+        f.write(header.encode('ascii'))
+        f.write(data.tobytes())

@@ -46,6 +46,9 @@ def load_config(name: str) -> spindle.LidarConfig:
     :param name: The name of a shipped configuration (see lidars()) or the path of a configuration file.
     :return: The configuration.
     """
+    if not os.path.isfile(name) and name not in lidars() and not os.environ.get('SPINDLE_CONFIG_' + name.upper()):
+        raise ValueError('{} is neither a configuration file nor a shipped configuration ({})'.format(
+            name, ', '.join(lidars())))
     return spindle.LidarConfig.load(name)
 
 
@@ -75,7 +78,7 @@ def read_sweep(config: spindle.LidarConfig, path: str, root: Optional[str] = Non
     Read one sweep of a dataset, in the order that Spindle keeps.
     :param config: The configuration of the lidar.
     :param path: The sweep: a file, or what list_sweeps() returns (Waymo: '<segment>#<frame>').
-    :param root: The folder of the dataset, needed by some readers to find files that belong to the sweep.
+    :param root: The folder of the dataset, for a reader that needs it (the shipped readers read a sweep from its path).
     :return: The sweep: 'points' <np.float32: N, 5> (x, y, z, intensity, laser), and if the file has them 'column',
              'extra' (the other channels) and 'lidars' (the poses of the lidars). None if the file is missing.
     """
@@ -93,6 +96,12 @@ def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02) -> byt
     :param bound: The largest error of every point in meters.
     :return: The file, as bytes.
     """
+    if not bound > 0:
+        raise ValueError('The bound must be positive, not {}'.format(bound))
+    if sweep.get('config', config.name) != config.name:
+        # KITScenes: one folder holds sweeps of two lidars, and the reader tells them apart.
+        raise ValueError('{} is a sweep of the lidar of {}, not of {}'.format(sweep.get('name', 'This'),
+                                                                          sweep['config'], config.name))
     poses = sweep.get('lidars')
     payload = spindle.SpindleCodec(config, bound, poses).encode(sweep['points'], sweep.get('column'),
                                                                sweep.get('extra'))
@@ -109,8 +118,9 @@ def decode(data: bytes, config: Optional[Union[str, spindle.LidarConfig]] = None
     Decode a Spindle file.
     :param data: The file, as bytes.
     :param config: The configuration, if it is not a shipped one (a LidarConfig or a path).
-    :return: {'points': <np.float32: N, 5> x, y, z, intensity, laser in the order of the original file, 'extra': the
-             other channels, 'lidar': the name of the configuration, 'bound': the bound in meters}.
+    :return: {'points': <np.float32: N, 5> x, y, z, intensity, laser in the order of read_sweep() (the order of the
+             original file, except that Argoverse 2 and ZOD sort the points of the same time by lidar and laser),
+             'extra': the other channels, 'lidar': the name of the configuration, 'bound': the bound in meters}.
     """
     if data[:4] != MAGIC:
         raise ValueError('Not a Spindle file')

@@ -52,9 +52,6 @@ from typing import List, Optional
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(HERE))
-
 from . import sweeps
 from .sweeps import quaternion_matrix, rings_by_elevation
 
@@ -83,7 +80,10 @@ def spread(items: list, k: int, offset: float = 0.5) -> list:
 
 def list_sweeps(reader: dict) -> List[str]:
     """
-    All sweeps of a dataset that a reader can read, sorted. A sweep is a path, or for Waymo '<segment file>#<frame>'.
+    The sweeps of a dataset that a reader can read, sorted. A sweep is a path, or for Waymo '<segment file>#<frame>'.
+    Some datasets give a sample spread over the dataset instead of every sweep, because listing every sweep is slow:
+    every 20th frame of a Waymo segment, and one sweep per log or sequence (its middle sweep) of Argoverse 2, ONCE and
+    KITScenes in its official layout.
     :param reader: The section 'reader' of a configuration.
     :return: The sweeps.
     """
@@ -93,7 +93,7 @@ def list_sweeps(reader: dict) -> List[str]:
                       glob.glob(os.path.join(root, 'sweeps', 'LIDAR_TOP', '*.pcd.bin')))
     if fmt == 'kitscenes_parquet' and not os.path.isdir(os.path.join(root, reader['folders'][0])):
         return list_kitscenes(reader)
-    if fmt in ('bin_xyzi', 'kitscenes_parquet', 'pcd'):
+    if fmt in ('bin_xyzi', 'kitscenes_parquet') or (fmt == 'pcd' and 'fields' not in reader):
         ext = {'bin_xyzi': '.bin', 'kitscenes_parquet': '.parquet', 'pcd': '.pcd'}[fmt]
         folders = sorted({f for pattern in reader['folders'] for f in glob.glob(os.path.join(root, pattern))})
         return [os.path.join(folder, f) for folder in folders for f in sorted(os.listdir(folder)) if f.endswith(ext)]
@@ -385,7 +385,7 @@ def read(reader: dict, sweep: str, num_lasers: Optional[int] = None) -> Optional
     """
     Read one sweep, cached in SPINDLE_CACHE if it is set.
     :param reader: The section 'reader' of a configuration.
-    :param sweep: A sweep of list_sweeps(), or the path of a cached sweep (cached_sweeps()).
+    :param sweep: A sweep of list_sweeps(), or the path of a cached sweep (a .pkl file in SPINDLE_CACHE).
     :param num_lasers: The number of laser indices of the configuration. If given, a laser index that the reader
                        recovered from the points never exceeds it (limit_lasers()).
     :return: The sweep (see the module docstring), or None if the file is missing.
@@ -409,19 +409,6 @@ def read(reader: dict, sweep: str, num_lasers: Optional[int] = None) -> Optional
     if out is not None and num_lasers is not None and reader.get('laser_index') in ('turns', 'elevation_rank'):
         out['points'][:, 4] = limit_lasers(out['points'][:, :3], out['points'][:, 4], num_lasers)
     return out
-
-
-def cached_sweeps(reader: dict) -> List[str]:
-    """
-    The sweeps of a reader in the cache SPINDLE_CACHE (the paths of the cached files, sorted), to use when the
-    dataset itself cannot be read. read() reads such a path as a sweep.
-    :param reader: The section 'reader' of a configuration.
-    :return: The paths.
-    """
-    if not CACHE:
-        return []
-    return sorted(glob.glob(os.path.join(CACHE, reader['format'] + '_' + CACHE_VERSION,
-                                         '*_' + _cache_params(reader) + '.pkl')))
 
 
 def limit_lasers(xyz: np.ndarray, ring: np.ndarray, num_lasers: int) -> np.ndarray:
@@ -553,7 +540,8 @@ def _read(reader: dict, sweep: str) -> Optional[dict]:
                  'sensor_specific_data': t['sensor_specific_data'].to_numpy()[keep].astype(np.int64)}
         return {'name': sweep, 'points': pts[keep].astype(np.float32), 'column': column, 'extra': extra,
                 'config': KITSCENES_CONFIGS[by_firing]}
-    if fmt == 'pcd':
+    if fmt == 'pcd' and 'fields' not in reader:
+        # MAN TruckScenes (a configuration made by fit uses the generic reader below).
         f = read_pcd_fields(sweep)
         if set(f) != {'x', 'y', 'z', 'intensity', 'timestamp'}:
             raise ValueError('{}: unexpected fields {}'.format(sweep, sorted(f)))
@@ -564,18 +552,27 @@ def _read(reader: dict, sweep: str) -> Optional[dict]:
         return {'name': sweep, 'points': np.column_stack([pts[:, :3], _intensity(reader, pts[:, 3]), ring])
                 .astype(np.float32), 'extra': {'time': f['timestamp'][keep].astype(np.int64)}}
     if fmt == 'zod_npy':
-        if not os.path.isdir(sweep):
+        # A sweep is the folder lidar_velodyne of a frame (as list_sweeps() gives it) or the file in it.
+        if os.path.isdir(sweep):
+            # Any case: a Windows share may show the short names (050000~1.NPY).
+            files = sorted(f for f in os.listdir(sweep) if f.lower().endswith('.npy'))
+            if not files:
+                return None
+            path = os.path.join(sweep, files[0])
+        elif os.path.isfile(sweep):
+            path = sweep
+        else:
             return None
-        a = np.load(os.path.join(sweep, sorted(os.listdir(sweep))[0]))
+        a = np.load(path)
+        if set(a.dtype.names) != {'timestamp', 'x', 'y', 'z', 'intensity', 'diode_index'}:
+            raise ValueError('{}: unexpected fields {}'.format(path, a.dtype.names))
         pts = np.column_stack([a['x'], a['y'], a['z'], _intensity(reader, a['intensity']),
                                _laser_index(reader, None, a['diode_index'])])
         # The lidars of the file by their diode index: 1 to 128 the VLS-128, 129 to 160 the two VLP-16 side lidars.
-        keep = (a['diode_index'] >= reader.get('min_laser_field', 1))             & (a['diode_index'] <= reader.get('max_laser_field', 128)) & np.isfinite(pts).all(axis=1)
-        if set(a.dtype.names) != {'timestamp', 'x', 'y', 'z', 'intensity', 'diode_index'}:
-            raise ValueError('{}: unexpected fields {}'.format(sweep, a.dtype.names))
+        keep = ((a['diode_index'] >= reader.get('min_laser_field', 1))
+                & (a['diode_index'] <= reader.get('max_laser_field', 128)) & np.isfinite(pts).all(axis=1))
         time = a['timestamp'][keep].astype(np.int64)
-        out = {'name': sweep, 'points': pts[keep].astype(np.float32), 'time': time, 'extra': {'time': time},
-               'other_lidars': int((~keep).sum())}
+        out = {'name': sweep, 'points': pts[keep].astype(np.float32), 'time': time, 'extra': {'time': time}}
         if isinstance(reader.get('lidar_poses'), dict):
             out['lidars'] = fit_lidar_poses(out['points'][:, :3], out['points'][:, 4].astype(np.int64),
                                             reader['lidar_poses'])
@@ -609,6 +606,8 @@ def _read(reader: dict, sweep: str) -> Optional[dict]:
                 'extra': {'time': time}, 'lidars': lidars}
     if fmt == 'waymo_tfrecord':
         from . import waymo
+        if '#' not in sweep:
+            raise ValueError('{}: give a Waymo sweep as <segment file>#<frame>, e.g. {}#0'.format(sweep, sweep))
         segment, index = sweep.rsplit('#', 1)
         return read_waymo_top(waymo, segment, int(index), sweep)
     if fmt == 'once_bin':
@@ -927,8 +926,7 @@ def apply_order_rule(sweep: dict, config) -> dict:
     part, lidar, row = np.zeros_like(ring), np.zeros_like(ring), np.zeros_like(ring)
     if 'parts' in config.data:
         # A file with lidars of several models: by time, part (model), lidar, row.
-        from . import codec as spindle
-        parts = [(spindle.LidarConfig.load(p['config']), p['lasers'][0], p['lasers'][1]) for p in config['parts']]
+        parts = [(config.load_part(p['config']), p['lasers'][0], p['lasers'][1]) for p in config['parts']]
     else:
         parts = [(config, 0, int(ring.max()) + 1)]
     for k, (sub, lo, hi) in enumerate(parts):
