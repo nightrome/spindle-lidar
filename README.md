@@ -139,27 +139,18 @@ several sweeps. A file made with a configuration of `spindle fit` can only be de
 There is no decoder outside this package yet.
 
 ## Comparison with other codecs
-The table comes from the paper, which compares more codecs. Every codec codes the same 300 keyframes of the nuScenes
-test split with its setting for a 2 cm bound. RENO, AnyPcc and PACE code only the geometry (–), while zstd, LAZ and
-Cloudini code all channels together (n/a).
+The table comes from the paper. Every codec codes the same 300 keyframes of the nuScenes test split with its setting
+for a 2 cm bound. Green marks a met requirement and red a violated one. A dash means that the codec codes only the
+geometry, and n/a that it codes all channels together.
 
-| Codec | Max. error (cm) | Points kept (%) | Ordered | Geometry (bits per point) | All channels (bits per point) | Decode (ms) | Device |
-|---|---:|---:|:---:|---:|---:|---:|---|
-| Raw points (float32) | 0.00 | 100.0 | yes | 96.00 | 160.00 | 0 | – |
-| zstd | 0.00 | 100.0 | yes | n/a | 93.31 | 0.5 | CPU |
-| LAZ | 1.73 | 100.0 | yes | n/a | 27.77 | 6 | CPU |
-| Cloudini | 1.99 | 100.0 | yes | n/a | 22.53 | 0.9 | CPU |
-| G-PCC, octree | 1.99 | 100.0 | no | 10.25 | 14.25 | 41 | CPU |
-| RENO, retrained on nuScenes | 1.99 | 98.5 | no | 7.68 | – | 36 | GPU |
-| AnyPcc | 1.99 | 98.5 | no | 6.95 | – | 154 | GPU |
-| PACE, autoregressive | 1.94 | 99.998 | no | 4.72 | – | 23,852 | GPU |
-| G-PCC, predictive | 1.74 | 100.0 | no | 5.60 | 9.68 | 29 | CPU |
-| **Spindle** | 1.99 | 100.0 | yes | **3.77** | **5.03** | 2 | CPU |
+![Comparison with other codecs on nuScenes at 2 cm](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/comparison.png)
 
 The codecs that keep the order of the points, such as LAZ and Cloudini, need more than four times the bits of Spindle.
-All others return the points in an order of their own, and RENO, AnyPcc and PACE also drop points and need a GPU.
-Of these, PACE needs the fewest geometry bits, and Spindle needs 20% fewer. The predictive mode of G-PCC, the point
-cloud standard of MPEG, is the closest fast codec. Spindle needs 33% fewer bits and decodes more than ten times faster.
+All others return the points in an order of their own, and the learned voxel codecs also drop points and need a GPU.
+These use the weights released by their authors, which are trained on KITTI or Ford and not on nuScenes, except PACE.
+RENO is also retrained on nuScenes. Of the other codecs, PACE needs the fewest geometry bits, and Spindle needs 20%
+fewer. The predictive mode of G-PCC, the point cloud standard of MPEG, is the closest fast codec. Spindle needs 33%
+fewer bits and decodes more than ten times faster.
 
 ## Reproducing the paper
 This code gives byte-identical output to the code of the paper. To reproduce the numbers of the paper, code the same
