@@ -135,6 +135,8 @@ def decode(data: bytes, config: Optional[Union[str, spindle.LidarConfig]] = None
              original file, except that Argoverse 2 and ZOD sort the points of the same time by lidar and laser),
              'extra': the other channels, 'lidar': the name of the configuration, 'bound': the bound in meters}.
     """
+    if data[:4] == b'SP3D':
+        raise ValueError('A blob of the 123D adapter: decode it with py123d_codec.load_sweep()')
     if data[:4] != MAGIC:
         raise ValueError('Not a Spindle file')
     version, size = struct.unpack('<BB', data[4:6])

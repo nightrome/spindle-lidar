@@ -21,6 +21,9 @@ from synthetic import kitti_like_sweep, two_lidar_sweep, write_kitti_bin, write_
 BOUND = 0.02
 # The SHA-256 of the payload of the synthetic sweep at 2 cm. If it changes, the format changed.
 PAYLOAD_SHA256 = 'cf6f635305e52421f617e4b1a189c9021cfee00f21657d3896b6f566abf1c1c1'
+# The SHA-256 of the decoded points of tests/data/synthetic_v5.spdl. The same on every platform: the decoder gives the
+# same bits everywhere.
+DECODED_SHA256 = '9e591ed5a90c368f2ff690795d3f6c33560aa5d0dc7780e3f4cad18b5185c461'
 
 
 @pytest.fixture(scope='module')
@@ -66,6 +69,7 @@ def test_stored_file():
     out = api.decode(data)
     assert out['lidar'] == 'kitti_hdl64e' and out['bound'] == BOUND
     check_rules(sweep['points'], out['points'], BOUND)
+    assert hashlib.sha256(out['points'].tobytes()).hexdigest() == DECODED_SHA256
     assert api.encode(config, sweep, BOUND) == data                    # The encoder still writes the same bytes.
 
 

@@ -88,9 +88,9 @@ The bound in the header is the bound that was asked for. The payload of every li
 the sweep again at 0.98 of the bound, up to four times (`SpindleCodec.encode()`). Every value that depends on the bound
 uses the bound of the payload.
 
-The adapter for 123D (`py123d_codec.py`) writes blobs of its own that also start with `SPDL`, followed by the version
-byte 1 (nuScenes) or 2 (the other datasets). Their layout is not described here. A blob of version 1 of the adapter
-cannot be told from a Spindle file by its first five bytes.
+The adapter for 123D (`py123d_codec.py`) writes blobs of its own that start with `SP3D`, followed by the version byte
+1 (nuScenes) or 2 (the other datasets). Their layout is not described here. `api.decode()` refuses them with a message.
+The adapter still reads blobs that start with `SPDL`, as it wrote them before version 1.0.0.
 
 ## The payload header
 Every payload starts with two bytes: the version of the format (uint8) and the flags (uint8). The encoder writes the

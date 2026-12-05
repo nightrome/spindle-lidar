@@ -63,7 +63,8 @@ from .codec import LidarConfig, SpindleCodec
 from .direction import fit_origins, origins
 from .readers import nuscenes_grid
 
-MAGIC = b'SPDL'
+MAGIC = b'SP3D'     # Not the magic of a Spindle file (api.MAGIC), so that the two are never mixed up.
+OLD_MAGIC = b'SPDL'  # The magic of blobs written before 1.0.0, still read.
 VERSION = 1
 NEAR_KEPT = 1       # Flag: the near points are stored.
 MASK_STORED = 2     # Flag: the mask of the near points is stored (it could not be found from the decoded grid).
@@ -208,7 +209,7 @@ def encode_point_cloud_as_spindle_binary(point_cloud_3d: np.ndarray, point_cloud
 
 def is_spindle_binary(blob: bytes) -> bool:
     """ Whether a blob of 123D was coded by Spindle. """
-    return blob[:4] == MAGIC
+    return blob[:4] in (MAGIC, OLD_MAGIC)
 
 
 def load_point_cloud_from_spindle_binary(blob: bytes) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
