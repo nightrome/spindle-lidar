@@ -30,7 +30,8 @@ A payload is:
 - With POSES (configuration 'lidar_poses': 'payload', for files without the poses of their lidars, ZOD's VLP-16): the
   pose of every lidar (rotation vector and translation, 6 float32) and the core payload, split with pack().
 - With PARTS (a file with lidars of several models, ZOD: one VLS-128 and two VLP-16): one Spindle payload per model,
-  split with pack(). The decoder merges the parts by the order rule (time, part, lidar, row).
+  split with pack(). The decoder merges the parts by the order rule (time, part, lidar, row). A file without times,
+  or in another order, sets PART_RUNS and has one more stream: the part and the length of every run of points.
 - With REPEAT (grid.repeated_firings, View-of-Delft: every firing is stored twice in a row): the core payload codes
   every firing once, and a second blob holds the number of points of every firing, split with pack(). The decoder
   writes every firing twice.
@@ -78,7 +79,8 @@ CONFIG_DIR = os.path.join(HERE, 'configs')
 FORMAT_VERSION = 5            # The version of the format the encoder writes.
 READABLE_VERSIONS = (1, 2, 3, 4, 5)  # The versions the decoder reads. Lower versions use fewer stream modes (1 and 2
                                      # have no chunks, 1 to 4 no exact bright intensity), which the same decoder reads.
-EXTRA = 2                     # The flags of the Spindle header (the bit 1 is not used).
+PART_RUNS = 1                 # The flags of the Spindle header. With PARTS: the parts are merged by a stream of runs.
+EXTRA = 2
 REPEAT = 4
 PARTS = 8
 POSES = 16
@@ -799,8 +801,9 @@ class SpindleCodec:
     def _encode_parts(self, points: np.ndarray, column: Optional[np.ndarray], extra: Dict[str, object]) -> bytes:
         """
         A file with lidars of several models: every part (a model, its lasers lo to hi - 1 of the file) is coded with
-        its own configuration. The decoder merges the parts by (time, part), so the file must be in this order (the
-        order rule 'file_up_to_equal_times' sorts the reference so).
+        its own configuration. If every part has a time channel and the file is the merge of its parts by (time,
+        part) (the order rule 'file_up_to_equal_times' sorts the reference so, ZOD), the decoder merges them by time.
+        Else one more stream holds the part of every run of points in the order of the file.
         """
         ring = points[:, 4].astype(np.int64)
         part = np.full(len(points), -1, dtype=np.int64)
@@ -808,9 +811,12 @@ class SpindleCodec:
             part[(ring >= lo) & (ring < hi)] = k
         if np.any(part < 0):
             raise ValueError('{}: a point is in no part'.format(self.config.name))
-        time_ = np.asarray(extra['time'], dtype=np.int64)
-        if np.any(np.diff(np.lexsort((np.arange(len(part)), part, time_))) != 1):
-            raise NotImplementedError('The order of the file is not the merge of its parts by (time, part)')
+        runs = None
+        if not ('time' in extra and all('time' in c.config.extra_channels for c, _, _ in self.parts)
+                and not np.any(np.diff(np.lexsort((np.arange(len(part)), part,
+                                                   np.asarray(extra['time'], dtype=np.int64)))) != 1)):
+            start = np.flatnonzero(np.r_[True, part[1:] != part[:-1]])
+            runs = packing.encode_ints(np.column_stack([part[start], np.diff(np.r_[start, len(part)])]).ravel())
         payloads = []
         self.last_sizes, self.last_flags, self.last_parts = {}, [], []
         for k, (codec, lo, hi) in enumerate(self.parts):
@@ -828,7 +834,8 @@ class SpindleCodec:
                                     'sizes': dict(codec.last_sizes), 'flags': list(codec.last_flags)})
             for key, value in codec.last_sizes.items():
                 self.last_sizes[key] = self.last_sizes.get(key, 0) + value
-        payload = struct.pack('<BB', FORMAT_VERSION, PARTS) + pack(payloads)
+        flags = PARTS if runs is None else PARTS | PART_RUNS
+        payload = struct.pack('<BB', FORMAT_VERSION, flags) + pack(payloads + ([runs] if runs is not None else []))
         self.last_sizes['parts'] = len(payload) - sum(len(p) for p in payloads)
         return payload
 
@@ -841,7 +848,8 @@ class SpindleCodec:
         version, flags = struct.unpack('<BB', payload[:2])
         if version not in READABLE_VERSIONS:
             raise ValueError('Spindle format {} is not supported'.format(version))
-        if flags & ~(EXTRA | REPEAT | PARTS | POSES | TIME_ORDER | PLAIN) or (flags & PLAIN and flags != PLAIN):
+        if (flags & ~(PART_RUNS | EXTRA | REPEAT | PARTS | POSES | TIME_ORDER | PLAIN) or (flags & PLAIN and flags != PLAIN)
+                or (flags & PART_RUNS and not flags & PARTS)):
             raise ValueError('Spindle flags {} are not part of the format'.format(flags))
         self.last_extra = {}
         if flags & PLAIN:
@@ -883,8 +891,10 @@ class SpindleCodec:
         return {name: decoded[name] for name in names}
 
     def _decode_parts(self, payload: bytes) -> np.ndarray:
-        """ The inverse of _encode_parts(): every part, merged by (time, part, position in the part). """
+        """ The inverse of _encode_parts(): every part, merged by its runs or by (time, part, position in the part). """
         _, blobs = unpack(payload[2:])
+        runs = blobs[len(self.parts)] if payload[1] & PART_RUNS else None
+        blobs = blobs[:len(self.parts)]
         points, extras = [], []
         self.last_flags = []
         # The parts side by side (each on the same threads).
@@ -895,6 +905,19 @@ class SpindleCodec:
             points.append(np.ascontiguousarray(p, dtype=np.float32))
             extras.append(codec.last_extra)
             self.last_flags += codec.last_flags
+        if runs is not None:
+            # The parts in the order of the file: the k-th point of part p goes where part p has its k-th point.
+            pairs = packing.decode_ints(runs).reshape(-1, 2)
+            seq = np.repeat(pairs[:, 0], pairs[:, 1])
+            offsets = np.cumsum([0] + [len(p) for p in points])
+            order = np.empty(len(seq), dtype=np.int64)
+            for k in range(len(points)):
+                m = seq == k
+                if m.sum() != len(points[k]):
+                    raise ValueError('The runs of the parts do not match their points')
+                order[m] = offsets[k] + np.arange(len(points[k]))
+            self.last_extra = {name: np.concatenate([np.asarray(e[name]) for e in extras])[order] for name in extras[0]}
+            return np.concatenate(points)[order]
         times = tuple(np.ascontiguousarray(e['time'], dtype=np.int64) for e in extras)
         if all(np.asarray(e['time']).dtype == np.int64 for e in extras) and all(_is_sorted(t) for t in times):
             # The common case: the times of every part are sorted, and the parts are merged in one pass.

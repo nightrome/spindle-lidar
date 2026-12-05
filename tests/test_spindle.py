@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from spindle_lidar import api, codec  # noqa: E402
-from synthetic import kitti_like_sweep, write_kitti_bin, write_pcd  # noqa: E402
+from synthetic import kitti_like_sweep, two_lidar_sweep, write_kitti_bin, write_pcd  # noqa: E402
 
 BOUND = 0.02
 # The SHA-256 of the payload of the synthetic sweep at 2 cm. If it changes, the format changed.
@@ -54,6 +54,19 @@ def test_round_trip(synthetic):
     assert 8 * len(payload) / len(sweep['points']) < 8          # Far below the 128 bits of five float32.
     check_rules(sweep['points'], codec.SpindleCodec(config, BOUND).decode(payload), BOUND)
     assert hashlib.sha256(payload).hexdigest() == PAYLOAD_SHA256
+
+
+def test_stored_file():
+    """ A Spindle file written by version 1.0.0 (payload format 5) still decodes to the same sweep. A new version of
+    Spindle must keep this test as it is and add a file of every new format. """
+    config = api.load_config('kitti_hdl64e')
+    sweep = kitti_like_sweep(config['intensity']['histogram'], firings=400, seed=7)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'synthetic_v5.spdl'), 'rb') as f:
+        data = f.read()
+    out = api.decode(data)
+    assert out['lidar'] == 'kitti_hdl64e' and out['bound'] == BOUND
+    check_rules(sweep['points'], out['points'], BOUND)
+    assert api.encode(config, sweep, BOUND) == data                    # The encoder still writes the same bytes.
 
 
 def test_deterministic(synthetic):
@@ -148,6 +161,24 @@ def test_fit_pcd(synthetic, tmp_path):
     assert codec_.last_fallback == []                                    # Coded, not stored as it is.
     check_rules(sweep['points'], codec.SpindleCodec(new, BOUND).decode(payload), BOUND)
     assert 8 * len(payload) / len(sweep['points']) < 16
+
+
+@pytest.mark.filterwarnings('error:.*stored as it is:UserWarning')
+def test_two_models_without_time(synthetic, tmp_path):
+    """ A file with lidars of two models and no timestamps: fit makes one configuration per model, and the file is
+    coded (not stored as it is) and decoded in its order. """
+    config, _ = synthetic
+    folder = tmp_path / 'two'
+    folder.mkdir()
+    for seed in range(4):
+        write_pcd(two_lidar_sweep(config['intensity']['histogram'], seed=seed), str(folder / '{:06d}.pcd'.format(seed)))
+    subprocess.run([sys.executable, '-m', 'spindle_lidar', 'fit', str(folder), '--out', str(tmp_path)], check=True)
+    new = api.load_config(str(tmp_path / 'two.json'))
+    assert len(new['parts']) == 2
+    sweep = api.read_sweep(new, str(folder / '000000.pcd'))
+    data = api.encode(new, sweep, BOUND)
+    check_rules(sweep['points'], api.decode(data, new)['points'], BOUND)
+    assert 8 * len(data) / len(sweep['points']) < 16
 
 
 def test_errors(synthetic, tmp_path):

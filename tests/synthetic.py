@@ -67,3 +67,18 @@ def write_pcd(sweep: dict, path: str) -> None:
     with open(path, 'wb') as f:
         f.write(header.encode('ascii'))
         f.write(data.tobytes())
+
+
+def two_lidar_sweep(histogram: np.ndarray, seed: int = 0) -> dict:
+    """
+    A sweep of a file with lidars of two models and no timestamps: a 64-laser lidar at the origin (lasers 0 to 63),
+    then a 16-laser lidar 1.2 m to the side and 0.3 m lower (lasers 64 to 79).
+    :param histogram: <N>. The histogram of the intensity (see kitti_like_sweep()).
+    :param seed: The seed of the noise.
+    :return: {'points': <np.float32: N, 5> x, y, z, intensity, laser}.
+    """
+    main = kitti_like_sweep(histogram, seed=seed)['points']
+    side = kitti_like_sweep(histogram, num_lasers=16, firings=900, seed=seed + 100)['points']
+    side[:, :3] += np.array([0.4, 1.1, -0.3], dtype=np.float32)
+    side[:, 4] += 64
+    return {'points': np.concatenate([main, side])}

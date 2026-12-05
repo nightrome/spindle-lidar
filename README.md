@@ -76,6 +76,16 @@ sweep = api.read_sweep(config, '/data/kitti/dataset/sequences/00/velodyne/000000
 data = api.encode(config, sweep, bound=0.02)     # bytes
 decoded = api.decode(data)                       # {'points': <N, 5>, 'extra': {...}, 'lidar': ..., 'bound': ...}
 ```
+The [tutorial notebook](notebooks/tutorial.ipynb) goes through these steps on a KITTI sweep and checks what was kept.
+
+## How it works
+A spinning lidar fires its lasers in a fixed pattern, so most of a sweep follows from a short description of the
+sensor. Spindle codes this description once per lidar and, per point, only what the description does not predict.
+
+![How Spindle codes a sweep](docs/figures/pipeline.png)
+
+The [paper](https://arxiv.org/abs/2611.37689) explains each step. The byte layout of a Spindle file is described in
+[docs/FORMAT.md](docs/FORMAT.md).
 
 ## Supported lidars
 | Configuration | Lidar | Dataset | Folder to give |
@@ -122,8 +132,15 @@ KITScenes VLS-128: one sweep from each of 64 logs):
 
 **Why these numbers differ from the paper.** The size of a sweep depends on the scene: open roads, dense traffic and
 vegetation give different sizes. With 5 sweeps per lidar the figures therefore differ from the paper by up to 13%
-(ONCE 6.74 instead of 5.98, nuScenes 5.59 instead of 5.04), and 7 of the 13 lidars are within 5%. The paper measures
-many more sweeps on fixed test splits. The code is the same: it gives byte-identical output to the code of the paper.
+(ONCE 6.74 instead of 5.98, nuScenes 5.59 instead of 5.04), and 8 of the 13 lidars are within 5%. The paper measures
+1,000 sweeps per lidar, drawn at random over all sequences (for nuScenes all 6,008 keyframes of the test split), and
+counts the payload without the header of a file. The code is the same: it gives byte-identical output to the code of
+the paper. To reproduce the numbers of the paper, code the same sweeps with
+```
+python tools/reproduce_paper.py --lidar kitti_hdl64e --root /data/kitti/dataset/sequences
+```
+It compares every sweep with the size that the paper measured. For ZOD the script may code another sweep of the same
+frame than the paper, see the script.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar

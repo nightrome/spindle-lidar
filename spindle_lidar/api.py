@@ -14,7 +14,7 @@ A Spindle file holds a header and the payload of SpindleCodec:
 - 1 byte the length of the name of the configuration, then the name (ASCII);
 - 8 bytes the bound in meters (float64);
 - 1 byte the number of lidar poses, then 12 float64 per pose (rotation row by row, translation), for files whose
-  configuration takes the poses of the lidars from the dataset (Argoverse 2);
+  configuration takes the poses of the lidars from the dataset (Argoverse 2, see poses_in_header()), else 0;
 - the payload.
 The decoder finds the configuration by its name among the shipped ones, or takes the one it is given.
 """
@@ -87,6 +87,17 @@ def read_sweep(config: spindle.LidarConfig, path: str, root: Optional[str] = Non
     return None if sweep is None else readers.apply_order_rule(sweep, config)
 
 
+def poses_in_header(config: spindle.LidarConfig) -> bool:
+    """
+    Whether a Spindle file of a configuration stores the poses of its lidars in its header: only if the configuration
+    takes them from the dataset (Argoverse 2). Poses that the reader fits (ZOD) are stored in the payload.
+    :param config: The configuration.
+    :return: Whether the header holds the poses.
+    """
+    return ('parts' not in config.data and int(config.get('lidars', 1)) > 1
+            and config.get('lidar_poses') != 'payload')
+
+
 def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02) -> bytes:
     """
     Encode a sweep into a Spindle file. The encoder decodes its own payload and checks every rule (order, laser,
@@ -107,6 +118,8 @@ def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02) -> byt
                                                                sweep.get('extra'))
     name = config.name.encode('ascii')
     header = MAGIC + struct.pack('<BB', VERSION, len(name)) + name + struct.pack('<d', bound)
+    if not poses_in_header(config):
+        poses = None                 # Fitted by the reader and stored in the payload (ZOD).
     header += struct.pack('<B', len(poses or []))
     for rot, trans in poses or []:
         header += np.concatenate([np.asarray(rot, np.float64).ravel(), np.asarray(trans, np.float64)]).tobytes()

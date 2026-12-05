@@ -189,6 +189,72 @@ def plot_errors(results: dict, out: str) -> None:
     plt.close(fig)
 
 
+PIPELINE = [
+    ('Firing grid', 'Every point is a cell of\nfirings x lasers. Order and\nlaser index cost no bits.'),
+    ('Sensor model', 'Laser angles and rotation\ngive the direction of a cell.\nLeft: range, 2 corrections.'),
+    ('Bounded quantization', 'Steps follow from the bound.\nEvery rule is checked on\nthe decoded sweep.'),
+    ('Prediction', 'From the previous firing\nof the same laser, or one of\n7 adaptive predictors.'),
+    ('Intensity', '8 levels of equal count,\nthe brightest returns exact.\nThe ranking is kept.'),
+    ('Entropy coding', 'Adaptive arithmetic coder.\nChunks of lasers decode\nin parallel.'),
+]
+
+
+def plot_pipeline(out: str) -> None:
+    """ How Spindle codes a sweep: the six steps, the configuration of the lidar and the extra channels. """
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
+    fig, ax = plt.subplots(figsize=(11.8, 5.6), facecolor=SURFACE)
+    ax.set_xlim(0, 118)
+    ax.set_ylim(0, 56)
+    ax.axis('off')
+    width, height, gap, x0 = 27.0, 13.0, 7.0, 13.0
+    rows = [31.0, 8.5]                       # The bottom of the boxes of the first and the second row.
+
+    def arrow(a, b):
+        ax.add_patch(FancyArrowPatch(a, b, arrowstyle='-|>', mutation_scale=12, color=TEXT_SECONDARY, linewidth=1.3,
+                                     shrinkA=0, shrinkB=0))
+
+    for k, (title, text) in enumerate(PIPELINE):
+        x, y = x0 + (k % 3) * (width + gap), rows[k // 3]
+        ax.add_patch(FancyBboxPatch((x, y), width, height, boxstyle='round,pad=0,rounding_size=1.2',
+                                    facecolor=BLUE_RAMP[0], edgecolor=BLUE_RAMP[3], linewidth=1.3))
+        ax.text(x + width / 2, y + height - 2.4, '{}. {}'.format(k + 1, title), ha='center', va='center',
+                fontsize=10.5, color=TEXT, weight='bold')
+        ax.text(x + width / 2, y + height - 4.6, text, ha='center', va='top', fontsize=9, color=TEXT,
+                linespacing=1.4)
+        if k % 3:
+            arrow((x - gap + 0.4, y + height / 2), (x - 0.4, y + height / 2))
+    # From the third step down to the fourth.
+    x3, x4 = x0 + 2 * (width + gap) + width / 2, x0 + width / 2
+    middle = (rows[0] + rows[1] + height) / 2
+    ax.plot([x3, x3, x4], [rows[0] - 0.4, middle, middle], color=TEXT_SECONDARY, linewidth=1.3)
+    arrow((x4, middle), (x4, rows[1] + height + 0.4))
+    # In and out.
+    y_in = rows[0] + height / 2
+    ax.text(5.6, y_in + 1.2, 'Sweep', ha='center', va='bottom', fontsize=10.5, color=TEXT, weight='bold')
+    ax.text(5.6, y_in - 0.8, 'x, y, z,\nintensity,\nlaser, ...', ha='center', va='top', fontsize=8.5,
+            color=TEXT_SECONDARY)
+    arrow((1.5, y_in), (x0 - 0.4, y_in))
+    end, y_out = x0 + 3 * width + 2 * gap, rows[1] + height / 2
+    arrow((end + 0.4, y_out), (end + 4.0, y_out))
+    ax.text(end + 4.6, y_out, 'Payload', ha='left', va='center', fontsize=10.5, color=TEXT, weight='bold')
+    # The configuration of the lidar feeds the grid and the sensor model.
+    top = rows[0] + height + 4.0
+    ax.add_patch(FancyBboxPatch((x0, top), 2 * width + gap, 5.0, boxstyle='round,pad=0,rounding_size=1.0',
+                                facecolor=SURFACE, edgecolor=TEXT_SECONDARY, linewidth=1.0, linestyle=(0, (3, 2))))
+    ax.text(x0 + width + gap / 2, top + 2.5, 'Configuration of the lidar: layout, laser tables, intensity histogram',
+            ha='center', va='center', fontsize=9, color=TEXT)
+    for k in (0, 1):
+        x = x0 + k * (width + gap) + width / 2
+        arrow((x, top - 0.2), (x, rows[0] + height + 0.4))
+    ax.text(x0, rows[1] - 4.0, 'Other channels (timestamps, second returns, flags, ...) are coded as extra streams, '
+            'with the decoded points as context.\nThe encoder decodes its own payload and checks the bound and all '
+            'other rules before it returns.', ha='left', va='top', fontsize=9, color=TEXT_SECONDARY,
+            linespacing=1.4)
+    fig.savefig(os.path.join(out, 'pipeline.png'), dpi=160, facecolor=SURFACE, bbox_inches='tight')
+    plt.close(fig)
+
+
 def plot_gallery(results: dict, out: str, cache: str) -> None:
     """ Decoded sweeps of six lidars from above, colored by the rank of their intensity. """
     import matplotlib.pyplot as plt
@@ -256,6 +322,7 @@ def main() -> None:
     plot_bounds(results, args.out)
     plot_errors(results, args.out)
     plot_gallery(results, args.out, cache)
+    plot_pipeline(args.out)
     print('Wrote the figures to {}'.format(args.out))
 
 

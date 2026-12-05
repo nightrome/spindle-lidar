@@ -4,3 +4,4 @@ build/
 dist/
 *.spdl
 docs/figures/sweeps/
+!tests/data/*.spdl
