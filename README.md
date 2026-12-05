@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/logos/spindle.svg" alt="Spindle" width="340">
+  <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/logos/spindle.svg" alt="Spindle" width="340">
 </p>
 
 <p align="center">
   <a href="https://github.com/nightrome/spindle-lidar/actions/workflows/tests.yml"><img src="https://github.com/nightrome/spindle-lidar/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
   <a href="https://arxiv.org/abs/2611.37689"><img src="https://img.shields.io/badge/arXiv-2611.37689-b31b1b.svg" alt="arXiv"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
+  <a href="https://github.com/nightrome/spindle-lidar/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
   <a href="#123d"><img src="https://img.shields.io/badge/123D-supported-2a78d6.svg" alt="123D"></a>
 </p>
@@ -20,8 +20,8 @@
 <p align="center">
   <a href="https://www.tudelft.nl">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/logos/tudelft_dark.png">
-      <img src="docs/logos/tudelft.png" alt="TU Delft" width="160">
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/logos/tudelft_dark.png">
+      <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/logos/tudelft.png" alt="TU Delft" width="160">
     </picture>
   </a>
 </p>
@@ -43,7 +43,7 @@ Why use Spindle (numbers at 2 cm on nuScenes):
   TruckScenes and KITScenes, with 13 lidars in total. Spindle reads the original data of each dataset as downloaded.
   It can also be used within 123D, but does not need it.
 
-![Decoded sweeps of six lidars](docs/figures/gallery.png)
+![Decoded sweeps of six lidars](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/gallery.png)
 
 ## News
 - **Dec 2026:** Code released.
@@ -76,16 +76,16 @@ sweep = api.read_sweep(config, '/data/kitti/dataset/sequences/00/velodyne/000000
 data = api.encode(config, sweep, bound=0.02)     # bytes
 decoded = api.decode(data)                       # {'points': <N, 5>, 'extra': {...}, 'lidar': ..., 'bound': ...}
 ```
-The [tutorial notebook](notebooks/tutorial.ipynb) goes through these steps on a KITTI sweep and checks what was kept.
+The [tutorial notebook](https://github.com/nightrome/spindle-lidar/blob/main/notebooks/tutorial.ipynb) goes through these steps on a KITTI sweep and checks what was kept.
 
 ## How it works
 A spinning lidar fires its lasers in a fixed pattern, so most of a sweep follows from a short description of the
 sensor. Spindle codes this description once per lidar and, per point, only what the description does not predict.
 
-![How Spindle codes a sweep](docs/figures/pipeline.png)
+![How Spindle codes a sweep](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/pipeline.png)
 
 The [paper](https://arxiv.org/abs/2611.37689) explains each step. The byte layout of a Spindle file is described in
-[docs/FORMAT.md](docs/FORMAT.md).
+[docs/FORMAT.md](https://github.com/nightrome/spindle-lidar/blob/main/docs/FORMAT.md).
 
 ## Supported lidars
 | Configuration | Lidar | Dataset | Folder to give |
@@ -123,11 +123,11 @@ configuration file. There is no decoder outside this package yet.
 Bits per point at 2 cm, made with `python -m spindle_lidar.figures` from sweeps spread over each dataset (5 per lidar,
 KITScenes VLS-128: one sweep from each of 64 logs):
 
-![Bits per point per lidar](docs/figures/bits_per_point.png)
+![Bits per point per lidar](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/bits_per_point.png)
 
 <p>
-  <img src="docs/figures/bits_vs_bound.png" alt="Bits per point against the bound" width="49%">
-  <img src="docs/figures/errors.png" alt="The error of every point" width="49%">
+  <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/bits_vs_bound.png" alt="Bits per point against the bound" width="49%">
+  <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/errors.png" alt="The error of every point" width="49%">
 </p>
 
 **Why these numbers differ from the paper.** The size of a sweep depends on the scene: open roads, dense traffic and
@@ -190,4 +190,4 @@ dataset, set `SPINDLE_DATA_<CONFIGURATION>` to its folder, e.g. `SPINDLE_DATA_KI
 ```
 
 ## License
-Apache License 2.0, see [LICENSE](LICENSE). The datasets keep their own licenses.
+Apache License 2.0, see [LICENSE](https://github.com/nightrome/spindle-lidar/blob/main/LICENSE). The datasets keep their own licenses.

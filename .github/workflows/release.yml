@@ -1,0 +1,22 @@
+name: release
+
+# Build the package and upload it to PyPI with trusted publishing (no token is stored anywhere). Run it by hand on the
+# tag of a GitHub release: Actions, release, Run workflow, and choose the tag.
+on:
+  workflow_dispatch:
+
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check dist/*
+      - uses: pypa/gh-action-pypi-publish@release/v1
