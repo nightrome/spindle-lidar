@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 (December 2026)
+- README: installation from PyPI, Figure 1, the method figure and the comparison table of the paper.
+  The code and its output are the same as in 1.0.0.
+
 ## 1.0.0 (December 2026)
 First release, with the code of the paper
 [The Spindle Lidar Codec](https://arxiv.org/abs/2611.37689).
