@@ -15,8 +15,9 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from spindle_lidar import api, codec  # noqa: E402
-from synthetic import kitti_like_sweep, two_lidar_sweep, write_kitti_bin, write_pcd  # noqa: E402
+from spindle_lidar import api, codec, fit  # noqa: E402
+from synthetic import (kitti_like_sweep, two_lidar_sweep, write_kitti_bin, write_pcd,  # noqa: E402
+                       write_pcd_with_time)
 
 BOUND = 0.02
 # The SHA-256 of the payload of the synthetic sweep at 2 cm. If it changes, the format changed.
@@ -165,6 +166,28 @@ def test_fit_pcd(synthetic, tmp_path):
     assert codec_.last_fallback == []                                    # Coded, not stored as it is.
     check_rules(sweep['points'], codec.SpindleCodec(new, BOUND).decode(payload), BOUND)
     assert 8 * len(payload) / len(sweep['points']) < 16
+
+
+def test_fit_pcd_with_time(synthetic, tmp_path):
+    """ fit on PCD files stored firing by firing with a timestamp per point: the time is an extra channel. """
+    config, _ = synthetic
+    folder = tmp_path / 'timed_lidar'
+    folder.mkdir()
+    for seed in range(4):
+        sweep = kitti_like_sweep(config['intensity']['histogram'], num_lasers=32, seed=seed)
+        write_pcd_with_time(sweep, str(folder / '{:06d}.pcd'.format(seed)))
+    package = os.path.dirname(os.path.dirname(os.path.abspath(api.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [package, os.environ.get('PYTHONPATH')])))
+    subprocess.run([sys.executable, '-m', 'spindle_lidar', 'fit', str(folder)], check=True, cwd=str(tmp_path), env=env)
+    new = api.load_config(str(tmp_path / 'timed_lidar.json'))
+    assert 'time' in new['extra']
+    sweep = api.read_sweep(new, str(folder / '000000.pcd'))
+    decoded = api.decode(api.encode(new, sweep, BOUND), new)
+    check_rules(sweep['points'], decoded['points'], BOUND)
+    error = np.abs(np.asarray(decoded['extra']['time']) - np.asarray(sweep['extra']['time']))
+    assert error.max() * new['extra']['time']['unit'] <= new['extra']['time']['bound']
+    # The check of fit for the order by the azimuth codes the sweeps with their extra channels.
+    assert fit.decodes(new, [sweep])
 
 
 @pytest.mark.filterwarnings('error:.*stored as it is:UserWarning')

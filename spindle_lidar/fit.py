@@ -631,7 +631,7 @@ def decodes(config: spindle.LidarConfig, sweeps: list, tol: float = 0.04) -> boo
     :return: Whether every sweep decodes within the rules.
     """
     for s in sweeps:
-        payload = spindle.SpindleCodec(config, tol).encode(s['points'], s.get('column'))
+        payload = spindle.SpindleCodec(config, tol).encode(s['points'], s.get('column'), s.get('extra'))
         check = check_sweep(s['points'], spindle.SpindleCodec(config, tol).decode(payload), tol)
         if not (check['same_count'] and check['ring_exact'] and check['max_err'] <= tol):
             return False
