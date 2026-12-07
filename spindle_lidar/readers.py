@@ -954,6 +954,8 @@ def apply_order_rule(sweep: dict, config) -> dict:
 # ---------------------------------------------------------------------------------------------------------------------
 
 GENERIC = ('bin', 'pcd', 'ply', 'las', 'npy', 'npz', 'parquet', 'feather')
+# How far a stored time, in ticks, may be from a decimal tick (see describe.time_rule()).
+TIME_TICK_TOLERANCE = 1e-6
 
 
 def list_generic(reader: dict) -> List[str]:
@@ -1128,8 +1130,12 @@ def read_generic(reader: dict, sweep: str) -> Optional[dict]:
         ring = _laser_index(reader, xyz.astype(np.float32), pts[:, col[names['laser']]] if 'laser' in names else None)
     out['points'] = np.column_stack([xyz, intensity, ring]).astype(np.float32)
     if names.get('time') is not None:
-        ticks = pts[:, col[names['time']]] * float(reader.get('time_ticks', 1.0))
-        if np.any(ticks != np.round(ticks)):
+        step = float(reader.get('time_ticks', 1.0))
+        ticks = pts[:, col[names['time']]] * step
+        # A binary tick is exact. A decimal tick (describe.time_rule()) is only met up to the rounding of the stored
+        # floats: 3e-6 s times 1e6 is not exactly 3.
+        tolerance = 0.0 if np.log2(step) == np.round(np.log2(step)) else TIME_TICK_TOLERANCE
+        if np.any(np.abs(ticks - np.round(ticks)) > tolerance):
             raise ValueError('{}: a time is not on the tick of the configuration'.format(path))
         out['extra']['time'] = np.round(ticks).astype(np.int64)
         if reader.get('order_rule') == 'file_up_to_equal_times':

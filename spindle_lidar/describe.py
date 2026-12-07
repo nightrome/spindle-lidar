@@ -402,7 +402,8 @@ def time_rule(values: List[np.ndarray]) -> tuple:
                 break
         if ticks is None:
             for k in range(0, 10):                   # ... or a decimal one.
-                if all(np.allclose(v * 10.0 ** k, np.round(v * 10.0 ** k), rtol=0, atol=1e-6) for v in values):
+                if all(np.allclose(v * 10.0 ** k, np.round(v * 10.0 ** k), rtol=0, atol=readers.TIME_TICK_TOLERANCE)
+                       for v in values):
                     ticks = 10.0 ** k
                     break
         if ticks is None:
