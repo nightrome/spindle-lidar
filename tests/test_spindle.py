@@ -208,6 +208,33 @@ def test_two_models_without_time(synthetic, tmp_path):
     assert 8 * len(data) / len(sweep['points']) < 16
 
 
+def test_fit_decimal_time(synthetic, tmp_path):
+    """ fit on files with a float64 time in seconds on a 1 us tick: the time is a decimal tick of the stored floats. """
+    config, _ = synthetic
+    folder = tmp_path / 'timed'
+    folder.mkdir()
+    record = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('intensity', 'u1'), ('ring', '<u2'),
+                       ('time', '<f8')])
+    for seed in range(4):
+        points = kitti_like_sweep(config['intensity']['histogram'], num_lasers=32, seed=seed)['points']
+        data = np.empty(len(points), dtype=record)
+        for i, name in enumerate(['x', 'y', 'z', 'intensity', 'ring']):
+            data[name] = points[:, i]
+        azimuth = np.arctan2(points[:, 1], points[:, 0]).astype(np.float64)
+        firing = np.clip(np.floor((np.pi - azimuth) / (2 * np.pi) * 2000), 0, 1999)
+        # 50 us per firing and 1 us per laser within a firing, not exact in binary.
+        data['time'] = (firing * 50 + points[:, 4]) * 1e-6
+        np.save(str(folder / '{:06d}.npy'.format(seed)), data)
+    subprocess.run([sys.executable, '-m', 'spindle_lidar', 'fit', str(folder), '--out', str(tmp_path)], check=True)
+    new = api.load_config(str(tmp_path / 'timed.json'))
+    assert new['extra']['time']['unit'] == pytest.approx(1e-6)
+    sweep = api.read_sweep(new, str(folder / '000001.npy'))
+    decoded = api.decode(api.encode(new, sweep, BOUND), new)
+    check_rules(sweep['points'], decoded['points'], BOUND)
+    time = np.asarray(decoded['extra']['time']) * new['extra']['time']['unit']
+    assert np.abs(time - np.load(str(folder / '000001.npy'))['time']).max() < 1e-12
+
+
 def test_errors(synthetic, tmp_path):
     """ Wrong input gives a clear error, also on the command line (a message, no traceback). """
     config, sweep = synthetic
