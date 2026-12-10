@@ -10,7 +10,7 @@ The coders:
 - 'int': an integer or a flag, lossless (bound 0) or with a bound in units of the value (step 2 bound + 1).
 - 'float': a measurement on a grid of the file or with a bound. With 'step' (e.g. the 8-bit step of Waymo's
   elongation) it is lossless up to the float32 of the file, and 'bound' states that rounding. With 'bound' alone, the
-  step is 2 bound.
+  step is 2 bound. With 'dtype': 'float64' it decodes to float64 (fit sets it for a float64 field).
 - 'time': a timestamp or time offset. 'unit' is the tick of the file in seconds (1e-6 for microseconds), 'bound' the
   largest error in seconds (0: lossless in ticks). The time is predicted from the latest point of the same laser and
   the number of firings between them (the firing time), and the residual is coded.
@@ -1228,17 +1228,21 @@ class IntCoder:
 
 
 class FloatCoder:
-    """ A measurement: on the grid 'step' of the file (lossless up to float32), or within 'bound' (step 2 bound). """
+    """
+    A measurement: on the grid 'step' of the file (lossless up to float32, or float64 with 'dtype': 'float64'), or
+    within 'bound' (step 2 bound).
+    """
 
     def __init__(self, spec: dict):
         self.step = float(spec['step']) if 'step' in spec else 2.0 * float(spec['bound'])
+        self.dtype = np.dtype(spec.get('dtype', 'float32'))
 
     def encode(self, values: np.ndarray, cx: Context) -> bytes:
         q = np.round(np.asarray(values, dtype=np.float64) / self.step).astype(np.int64)
         return encode_q(q, cx, (ORDER, LASER, ZERO))
 
     def decode(self, blob: bytes, cx: Context) -> np.ndarray:
-        return (decode_q(blob, cx) * self.step).astype(np.float32)
+        return (decode_q(blob, cx) * self.step).astype(self.dtype)
 
     def error(self, a: np.ndarray, b: np.ndarray) -> float:
         return float(np.abs(np.asarray(a, np.float64) - np.asarray(b, np.float64)).max()) if len(a) else 0.0

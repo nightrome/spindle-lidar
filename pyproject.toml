@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spindle-lidar"
-version = "1.0.1"
+version = "1.1.0"
 description = "Spindle, a lidar codec for spinning lidars: every point within a bound, in its order, with all channels."
 readme = "README.md"
 license = "Apache-2.0"

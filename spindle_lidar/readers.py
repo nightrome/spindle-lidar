@@ -954,8 +954,45 @@ def apply_order_rule(sweep: dict, config) -> dict:
 # ---------------------------------------------------------------------------------------------------------------------
 
 GENERIC = ('bin', 'pcd', 'ply', 'las', 'npy', 'npz', 'parquet', 'feather')
-# How far a stored time, in ticks, may be from a decimal tick (see describe.time_rule()).
-TIME_TICK_TOLERANCE = 1e-6
+
+
+def time_ticks(values: np.ndarray, ticks: float) -> Optional[np.ndarray]:
+    """
+    The stored times as integer ticks: the time times `ticks` (describe.time_rule()).
+    Integers are taken exactly (float64 cannot hold every int64, such as nanoseconds since 1970). With a binary tick
+    (a power of two) a float time must be exactly on the tick. With a decimal tick it may be off by the rounding of the
+    stored float, at most 2 steps of its type: 3e-6 s times 1e6 is not exactly 3, and a float32 time of 0.1 s is only
+    within 7e-9 s of 0.1. Either way the tick is fine enough to give back the stored float.
+    :param values: <N> the times as stored (any integer or float type).
+    :param ticks: The ticks per stored unit.
+    :return: <np.int64: N> the ticks, or None if a time is not on the tick.
+    """
+    v = np.asarray(values)
+    if v.dtype.kind in 'iub' and ticks == 1.0:
+        return v.astype(np.int64)
+    t = v.astype(np.float64) * ticks
+    r = np.round(t)
+    if not np.all(np.abs(r) < 2.0 ** 62):
+        return None
+    if np.log2(ticks) == np.round(np.log2(ticks)):
+        ok = np.all(t == r)
+    else:
+        step = np.spacing(np.abs(v)).astype(np.float64) if v.dtype.kind == 'f' else 0.0
+        ok = np.all(np.abs(t - r) <= np.minimum(2 * step * ticks + np.spacing(np.abs(t)), 0.25))
+    return r.astype(np.int64) if ok else None
+
+
+def extra_values(values: np.ndarray) -> np.ndarray:
+    """
+    The values of an extra field for the codec: integers (and floats that are all integers) as int64, other floats in
+    their stored type, float32 or float64.
+    :param values: <N> the values as stored.
+    :return: <N> the values.
+    """
+    v = np.asarray(values)
+    if v.dtype.kind in 'iub' or (np.all(np.isfinite(v)) and np.all(v == np.round(v))):
+        return v.astype(np.int64)
+    return v.astype(np.float64 if v.dtype == np.float64 else np.float32)
 
 
 def list_generic(reader: dict) -> List[str]:
@@ -1011,8 +1048,8 @@ def generic_points(reader: dict, sweep: str) -> tuple:
     :param reader: The section 'reader' of a configuration (see read_generic()).
     :param sweep: A sweep of list_generic().
     :return: (<np.float64: N, 3 + K> x, y, z and the K fields of reader['keep'] in this order (intensity, laser,
-              time, extra fields), {field: column}, the file, <np.int64: N> the index of every point in the file), or
-              None if the file is missing.
+              time, extra fields), {field: column}, the file, <np.int64: N> the index of every point in the file,
+              {field: <N> the values of the K fields in their stored type}), or None if the file is missing.
     """
     from . import formats
     path = generic_file(reader, sweep)
@@ -1043,7 +1080,9 @@ def generic_points(reader: dict, sweep: str) -> tuple:
         ok &= (laser >= lo) & (laser <= hi)
     index = np.flatnonzero(ok)
     pts = np.column_stack([xyz[index]] + [fields[f][index].astype(np.float64) for f in keep])
-    return pts, {f: 3 + i for i, f in enumerate(keep)}, path, index
+    # The time and the extra fields as stored: float64 cannot hold every int64 (nanoseconds since 1970).
+    raw = {f: fields[f][index] for f in keep}
+    return pts, {f: 3 + i for i, f in enumerate(keep)}, path, index, raw
 
 
 def generic_firings(reader: dict, pts: np.ndarray, num_lasers: int) -> tuple:
@@ -1079,7 +1118,8 @@ def read_generic(reader: dict, sweep: str) -> Optional[dict]:
       extra channel 'column', and cells with x = y = z = 0 have no return.
     - intensity_scale, intensity_map, or intensity_values (a table of the sensor: the position in the table, the
       nearest value for a value outside it).
-    - time_ticks: the stored time times this is the integer tick of the channel 'time'.
+    - time_ticks: the stored time times this is the integer tick of the channel 'time' (time_ticks()). With time_round
+      the times are on no tick and are rounded to it (the bound of the channel covers this).
     - laser_index, laser_offset, laser_range (the stored laser values of this lidar, first and last), repeated_firings,
       firing_split, firing_jump_deg, laser_model, azimuth_weight: see the module docstring and generic_firings().
     - lidar_poses: the poses of the lidars of a file: {'table': ...} (a calibration file, lidar_poses_from_table()) or
@@ -1092,7 +1132,7 @@ def read_generic(reader: dict, sweep: str) -> Optional[dict]:
     got = generic_points(reader, sweep)
     if got is None:
         return None
-    pts, col, path, index = got
+    pts, col, path, index, raw = got
     names = reader['fields']
     xyz = pts[:, :3]
     out = {'name': path, 'extra': {}}
@@ -1131,18 +1171,17 @@ def read_generic(reader: dict, sweep: str) -> Optional[dict]:
     out['points'] = np.column_stack([xyz, intensity, ring]).astype(np.float32)
     if names.get('time') is not None:
         step = float(reader.get('time_ticks', 1.0))
-        ticks = pts[:, col[names['time']]] * step
-        # A binary tick is exact. A decimal tick (describe.time_rule()) is only met up to the rounding of the stored
-        # floats: 3e-6 s times 1e6 is not exactly 3.
-        tolerance = 0.0 if np.log2(step) == np.round(np.log2(step)) else TIME_TICK_TOLERANCE
-        if np.any(np.abs(ticks - np.round(ticks)) > tolerance):
+        if reader.get('time_round', False):
+            ticks = np.round(raw[names['time']].astype(np.float64) * step).astype(np.int64)
+        else:
+            ticks = time_ticks(raw[names['time']], step)
+        if ticks is None:
             raise ValueError('{}: a time is not on the tick of the configuration'.format(path))
-        out['extra']['time'] = np.round(ticks).astype(np.int64)
+        out['extra']['time'] = ticks
         if reader.get('order_rule') == 'file_up_to_equal_times':
             out['time'] = out['extra']['time']
     for f in reader.get('extra_fields', []):
-        v = pts[:, col[f]]
-        out['extra'][f] = v.astype(np.int64) if np.all(v == np.round(v)) else v.astype(np.float32)
+        out['extra'][f] = extra_values(raw[f])
     poses = reader.get('lidar_poses')
     if isinstance(poses, dict) and 'table' in poses:
         out['lidars'] = lidar_poses_from_table(path, poses['table'])

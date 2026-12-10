@@ -393,30 +393,55 @@ def time_rule(values: List[np.ndarray]) -> tuple:
     spans = [float(np.max(v)) - float(np.min(v)) for v in values]
     units = [1.0, 1e-3, 1e-6, 1e-9]
     unit = min(units, key=lambda u: abs(np.log10(max(np.median(spans), 1e-12) * u / 0.1)))
-    ticks = 1.0
+    ticks, rounded = 1.0, False
     if not all(is_integer(v) for v in values):
-        ticks = None
-        for k in range(0, 41):                       # A binary tick 2^-k of the stored unit ...
-            if all(np.all(v * 2.0 ** k == np.round(v * 2.0 ** k)) for v in values):
-                ticks = 2.0 ** k
-                break
+        # A binary tick 2^-k of the stored unit of at least 1 us, else a decimal one (a float32 time in seconds on a
+        # microsecond grid, or float64 seconds since 1970, which hold microseconds only up to their rounding), else a
+        # finer binary tick (KITScenes: 2^-22 s). Times on none of these are rounded to about 1 ns (the bound is 1 us).
+        coarse = int(np.floor(np.log2(unit / 1e-6) + 1e-9))
+        candidates = [2.0 ** k for k in range(0, coarse + 1)] + [10.0 ** k for k in range(1, 10)] + \
+            [2.0 ** k for k in range(max(coarse + 1, 0), 41)]
+        ticks = next((c for c in candidates if all(readers.time_ticks(v, c) is not None for v in values)), None)
         if ticks is None:
-            for k in range(0, 10):                   # ... or a decimal one.
-                if all(np.allclose(v * 10.0 ** k, np.round(v * 10.0 ** k), rtol=0, atol=readers.TIME_TICK_TOLERANCE)
-                       for v in values):
-                    ticks = 10.0 ** k
-                    break
-        if ticks is None:
-            raise ValueError('The time is on no binary or decimal tick')
+            ticks, rounded = 2.0 ** int(np.ceil(np.log2(unit / 1e-9))), True
     tick = unit / ticks
     bound = 0.0 if tick >= 1e-6 * (1 - 1e-9) else 1e-6
-    d = np.concatenate([np.diff(v.astype(np.float64)) for v in values])
+    d = np.concatenate([np.diff(v.astype(np.int64) if v.dtype.kind in 'iub' else v.astype(np.float64))
+                        for v in values])
     sorted_share, ties = float(np.mean(d >= 0)), float(np.mean(d == 0))
-    rule = 'file_up_to_equal_times' if sorted_share >= 0.99 and ties >= 0.1 else 'file'
+    # Only times that tell the firings apart may order the points: one time per sweep, or a few, keep the file order.
+    distinct = float(np.median([len(np.unique(v)) for v in values]))
+    rule = 'file_up_to_equal_times' if sorted_share >= 0.99 and ties >= 0.1 and distinct >= 100 else 'file'
     note = 'time: {:g} s per stored unit (a sweep lasts {:.3f} s), tick {:g} s, bound {:g} s; {:.1%} of the steps ' \
            'forward, {:.1%} equal: order rule {}'.format(unit, np.median(spans) * unit, tick, bound, sorted_share, ties,
                                                           rule)
-    return {'time_ticks': ticks, 'order_rule': rule}, {'coder': 'time', 'unit': tick, 'bound': bound}, note
+    reader = {'time_ticks': ticks, 'order_rule': rule}
+    if rounded:
+        reader['time_round'] = True
+        note += '; the times are on no tick and are rounded to it'
+    return reader, {'coder': 'time', 'unit': tick, 'bound': bound}, note
+
+
+def float_spec(values: np.ndarray) -> dict:
+    """
+    The spec of a float extra field (channels.FloatCoder), lossless: the coarsest binary grid 2^-k that holds all values,
+    which any float is on, decoded in the stored type. The integers on the grid must stay below 2^41 (the residual
+    coder takes differences of up to 2^43), so values that span more than 41 bits (most float64 measurements, or a
+    float32 of 1e-9 next to 1) get the finest grid that fits and its half step as the bound, 2^-42 of the largest value.
+    :param values: <N> the values of a few sweeps (float32 or float64).
+    :return: The spec of the channel.
+    """
+    v = np.asarray(values, dtype=np.float64)
+    top = float(np.max(np.abs(v))) if len(v) else 0.0
+    spec = {'coder': 'float'}
+    if values.dtype == np.float64:
+        spec['dtype'] = 'float64'
+    k = 0
+    while top * 2.0 ** (k + 1) < 2.0 ** 41:
+        k += 1
+        if np.all(v * 2.0 ** k == np.round(v * 2.0 ** k)):
+            return dict(spec, step=2.0 ** -k)
+    return dict(spec, step=2.0 ** -k, bound=2.0 ** -(k + 1))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -707,9 +732,10 @@ def inspect(inputs: List[str], name: str) -> dict:
     notes.append('fields: {}; extra channels: {}'.format(names, roles['extra_fields'] or 'none'))
     # The points of the samples, with the laser values of all lidars of the file.
     probe = dict(reader, laser_index='stored')
-    pts = [readers.generic_points(probe, s)[:2] for s in samples]
-    col = pts[0][1]
-    pts = [p for p, _ in pts]
+    got = [readers.generic_points(probe, s) for s in samples]
+    col = got[0][1]
+    pts = [g[0] for g in got]
+    raw = [g[4] for g in got]                         # The time and the extra fields in their stored type.
     extra = {}
     if names.get('intensity'):
         rule, note = intensity_rule(np.concatenate([p[:, col[names['intensity']]] for p in pts]))
@@ -722,7 +748,7 @@ def inspect(inputs: List[str], name: str) -> dict:
         reader.update(rule)
         notes.append('intensity: ' + note)
     if names.get('time'):
-        rule, spec, note = time_rule([p[:, col[names['time']]] for p in pts])
+        rule, spec, note = time_rule([r[names['time']] for r in raw])
         reader.update(rule)
         extra['time'] = spec
         notes.append(note)
@@ -733,8 +759,8 @@ def inspect(inputs: List[str], name: str) -> dict:
     if 'organized_width' in reader:
         extra['column'] = {'coder': 'int', 'bound': 0}
     for f in roles['extra_fields']:
-        v = np.concatenate([p[:, col[f]] for p in pts])
-        extra[f] = {'coder': 'int', 'bound': 0} if is_integer(v) else {'coder': 'float', 'bound': 0.0}
+        v = np.concatenate([readers.extra_values(r[f]) for r in raw])
+        extra[f] = {'coder': 'int', 'bound': 0} if v.dtype.kind == 'i' else float_spec(v)
     options = {'table_sweeps': 3, 'vertical_offset': 'auto', 'rank_rows': 0, 'layout': 'auto'}
     base = {'lidar': '', 'datasets': [], 'grid': {'source': 'azimuth'}, 'lidars': 1, 'channels': channels,
             'extra': extra}

@@ -562,7 +562,7 @@ its predictor again.
 | Coder | Parameters | Stream | Decoded value |
 |---|---|---|---|
 | `int` | `bound` (integer, default 0), `context` (optional: `range`, `intensity`) | One integer stream q. | `q * (2 bound + 1)` |
-| `float` | `step`, or `bound` (then the step is 2 bound) | One integer stream q. | `float32(q * step)` |
+| `float` | `step`, or `bound` (then the step is 2 bound); `dtype` (`float32` by default, or `float64`) | One integer stream q. | `dtype(q * step)` |
 | `time` | `unit` (seconds per tick), `bound` (seconds) | A byte 0 and one integer stream q, or a byte 1 and a table (see below). | `q * (2 b + 1)` ticks, b = `floor(bound / unit + 1e-9)` |
 | `return2` | none | `pack(mask, k, escapes, corrections)` (see below). | The mask of the points with a second return, and the x, y, z of the second returns. |
 | `pose` | `bound` (meters), `bound_angle` (radians) | `pack(index, table)` (see below). | Roll, pitch, yaw, x, y, z of every point. |
