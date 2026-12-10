@@ -69,6 +69,33 @@ def write_pcd(sweep: dict, path: str) -> None:
         f.write(data.tobytes())
 
 
+def write_pcd_with_time(sweep: dict, path: str, firings: int = 2000, period: float = 0.1) -> None:
+    """
+    Store a sweep as a binary PCD file firing by firing, as many lidar drivers write it, with the fields x, y, z,
+    intensity (float32), ring (uint16) and time (float32, seconds since the start of the sweep).
+    :param sweep: A sweep of kitti_like_sweep().
+    :param path: The file to write.
+    :param firings: The number of firings per turn of the sweep.
+    :param period: The time of one turn in seconds.
+    """
+    points = sweep['points']
+    azimuth = np.arctan2(points[:, 1], points[:, 0]).astype(np.float64)
+    firing = np.clip(np.floor((np.pi - azimuth) / (2 * np.pi) * firings), 0, firings - 1)
+    order = np.lexsort((points[:, 4], firing))                 # Firing by firing, the lasers of a firing in order.
+    record = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('intensity', '<f4'), ('ring', '<u2'),
+                       ('time', '<f4')])
+    data = np.empty(len(points), dtype=record)
+    for i, name in enumerate(['x', 'y', 'z', 'intensity', 'ring']):
+        data[name] = points[order, i]
+    data['time'] = firing[order] * period / firings
+    header = ('# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z intensity ring time\n'
+              'SIZE 4 4 4 4 2 4\nTYPE F F F F U F\nCOUNT 1 1 1 1 1 1\nWIDTH {0}\nHEIGHT 1\n'
+              'VIEWPOINT 0 0 0 1 0 0 0\nPOINTS {0}\nDATA binary\n').format(len(points))
+    with open(path, 'wb') as f:
+        f.write(header.encode('ascii'))
+        f.write(data.tobytes())
+
+
 def two_lidar_sweep(histogram: np.ndarray, seed: int = 0) -> dict:
     """
     A sweep of a file with lidars of two models and no timestamps: a 64-laser lidar at the origin (lasers 0 to 63),
