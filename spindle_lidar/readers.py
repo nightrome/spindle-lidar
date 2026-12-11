@@ -1042,20 +1042,25 @@ def generic_file(reader: dict, sweep: str) -> Optional[str]:
     return os.path.join(sweep, spread(files, 1, 0.5)[0]) if files else None
 
 
-def generic_points(reader: dict, sweep: str) -> tuple:
+def generic_points(reader: dict, sweep: str, fields: Optional[dict] = None) -> tuple:
     """
     The points of a file of a generic reader, in the order of the file, before the laser index is recovered.
     :param reader: The section 'reader' of a configuration (see read_generic()).
     :param sweep: A sweep of list_generic().
+    :param fields: The fields of the sweep, if they are in memory (a ROS message): then no file is read, and sweep is
+                   only its name.
     :return: (<np.float64: N, 3 + K> x, y, z and the K fields of reader['keep'] in this order (intensity, laser,
               time, extra fields), {field: column}, the file, <np.int64: N> the index of every point in the file,
               {field: <N> the values of the K fields in their stored type}), or None if the file is missing.
     """
     from . import formats
-    path = generic_file(reader, sweep)
-    if path is None:
-        return None
-    fields, meta = formats.read_fields(path, reader['format'], reader.get('columns', 0), reader.get('dtype', 'float32'))
+    path = sweep
+    if fields is None:
+        path = generic_file(reader, sweep)
+        if path is None:
+            return None
+        fields = formats.read_fields(path, reader['format'], reader.get('columns', 0),
+                                     reader.get('dtype', 'float32'))[0]
     names = reader['fields']
     keep = [f for f in [names.get('intensity'), names.get('laser'), names.get('time')] + reader.get('extra_fields', [])
             if f is not None]
@@ -1106,7 +1111,7 @@ def generic_firings(reader: dict, pts: np.ndarray, num_lasers: int) -> tuple:
     return pts, np.arange(len(pts)), np.repeat(np.arange(len(lens)), lens), lens
 
 
-def read_generic(reader: dict, sweep: str) -> Optional[dict]:
+def read_generic(reader: dict, sweep: str, fields: Optional[dict] = None) -> Optional[dict]:
     """
     Read a sweep with the generic reader. The section 'reader' (written by describe.py):
     - format (a container of formats.py), root, folders, extension, one_per_folder, numbered: see list_generic().
@@ -1127,15 +1132,16 @@ def read_generic(reader: dict, sweep: str) -> Optional[dict]:
     - order_rule.
     :param reader: The section 'reader' of a configuration.
     :param sweep: A sweep of list_generic().
-    :return: The sweep, or None if the file is missing.
+    :param fields: The fields of the sweep, if they are in memory (see generic_points()).
+    :return: The sweep, or None if the file is missing. 'index' is the position in the file of every point.
     """
-    got = generic_points(reader, sweep)
+    got = generic_points(reader, sweep, fields)
     if got is None:
         return None
     pts, col, path, index, raw = got
     names = reader['fields']
     xyz = pts[:, :3]
-    out = {'name': path, 'extra': {}}
+    out = {'name': path, 'extra': {}, 'index': index}
     if reader.get('organized_width'):
         out['column'] = index % int(reader['organized_width'])
         out['extra']['column'] = out['column']

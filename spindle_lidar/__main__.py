@@ -8,6 +8,7 @@ The command line of Spindle.
     spindle decode <file.spdl> [-o out.npy]                   # The points x, y, z, intensity, laser as a npy file.
     spindle plot <lidar> <sweep> [-o out.png] [--bound 0.02]
     spindle fit <folders, files or glob patterns of the sweeps> --name <name>   # Writes <name>.json.
+    spindle bag <fit|compress|decompress> ...                  # The same for ROS bags, see spindle bag --help.
 
 <lidar> is the name of a shipped configuration or the path of a configuration file. 'python -m spindle_lidar' works
 as well as 'spindle'.
@@ -80,10 +81,15 @@ def main() -> None:
         sys.argv = ['spindle fit'] + sys.argv[2:]
         fit.main()
         return
+    if len(sys.argv) > 1 and sys.argv[1] == 'bag':
+        from . import bags
+        bags.main(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(prog='spindle', description='Spindle, a lidar codec for spinning lidars.')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('lidars', help='List the lidars with a tested configuration.')
     commands.add_parser('fit', help='Make a configuration for a new lidar (see spindle fit --help).')
+    commands.add_parser('bag', help='Compress the lidar topic of ROS bags (see spindle bag --help).')
     for name, text in (('encode', 'Encode a sweep into a Spindle file.'),
                        ('plot', 'Plot a sweep before and after coding.')):
         sub = commands.add_parser(name, help=text)
