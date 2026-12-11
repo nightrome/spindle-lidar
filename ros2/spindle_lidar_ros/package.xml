@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>spindle_lidar_ros</name>
+  <version>1.1.0</version>
+  <description>ROS 2 nodes that code PointCloud2 messages with Spindle, a lidar codec for spinning lidars.</description>
+  <maintainer email="1212780+nightrome@users.noreply.github.com">Holger Caesar</maintainer>
+  <license>Apache-2.0</license>
+
+  <!-- The codec itself is the Python package spindle-lidar, installed with pip. -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>point_cloud_interfaces</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

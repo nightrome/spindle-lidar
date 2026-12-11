@@ -32,6 +32,8 @@ dependencies = [
 datasets = ["pyarrow>=10", "laspy[lazrs]>=2"]
 plot = ["matplotlib>=3.5"]
 py123d = ["py123d==0.7.0"]
+# The command "spindle bag": ROS 1 and ROS 2 bags, without a ROS installation.
+rosbag = ["rosbags>=0.11,<0.12"]
 test = ["pytest>=7"]
 
 [project.urls]
