@@ -167,6 +167,15 @@ def test_errors(config, tmp_path):
         pointcloud2.decode_cloud(cloud(original), b'nonsense', config)
     with pytest.raises(ValueError, match='cut off'):
         pointcloud2.decode_cloud(cloud(original), blob[:-10], config)
+    # A damaged section is an error of the data, not a crash of the decoder.
+    nan = original.copy()
+    nan['x'][::50] = np.nan
+    blob = pointcloud2.encode_cloud(cloud(nan), config)
+    header, sections = pointcloud2.unpack(blob)
+    start = len(blob) - len(sections['records'])
+    damaged = blob[:start] + bytes(len(sections['records']))
+    with pytest.raises(ValueError, match='damaged'):
+        pointcloud2.decode_cloud(cloud(nan), damaged, config)
     # The same name with other tables: fitted again.
     other = fit_config(tmp_path, 'lidar', [points(seed) for seed in range(20, 23)])
     with pytest.raises(ValueError, match='coded with the configuration'):

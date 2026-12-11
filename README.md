@@ -194,15 +194,18 @@ spindle bag decompress drive_small.bag drive_decoded.bag
 ```
 For ROS 2, give the folder of a bag. Every other topic is copied byte for byte, with its time. The compressed bag holds
 the configuration on `<topic>/spindle/config`, so it decodes on its own. A cloud that cannot be coded, e.g. one with
-other fields, stays as it is. ROS 1 bags are written without chunk compression (`rosbag compress` can add it). Keep the
-original bags until you have checked the decoded ones: x, y, z and the intensity are not the original values.
+fields that the configuration does not describe, stays as it is. ROS 1 bags are written without chunk compression
+(`rosbag compress` can add it). Keep the original bags until you have checked the decoded ones: x, y, z and the
+intensity are not the original values.
 
 ### ROS 2 nodes
 The package [ros2/spindle_lidar_ros](https://github.com/nightrome/spindle-lidar/tree/main/ros2/spindle_lidar_ros) has
 an encoder and a decoder node (tested on Humble and Jazzy). ROS is built against NumPy 1, so keep it:
 ```
 sudo apt install ros-$ROS_DISTRO-point-cloud-interfaces
-pip install "spindle-lidar[rosbag]" "numpy<2"           # Jazzy: add --break-system-packages.
+git clone https://github.com/nightrome/spindle-lidar.git
+python3 -m pip install --upgrade pip              # The pip of Ubuntu 22.04 (Humble) cannot install Spindle.
+python3 -m pip install "./spindle-lidar[rosbag]" "numpy<2"        # Jazzy: add --break-system-packages.
 cp -r spindle-lidar/ros2/spindle_lidar_ros ~/ros2_ws/src/
 cd ~/ros2_ws && colcon build --packages-select spindle_lidar_ros && source install/setup.bash
 ```
@@ -215,11 +218,13 @@ topics, e.g. on one machine, also remap the output of the decoder (`-r points:=p
 into the encoder.
 
 The decoder takes the configuration from `<topic>/spindle/config`, which the encoder and compressed bags publish. So
-`ros2 bag play drive_small` with the decoder running gives the clouds again. Decoding takes about 10 ms, but the encoder
-checks every cloud before it sends it: about 0.2 s for a cloud of 21,000 to 62,000 points on a laptop. At 10 Hz it
-therefore codes only a part of the clouds. The nodes subscribe reliably where the publisher allows it. Large clouds
-that a driver publishes best effort can get lost before they reach the encoder. There are no live nodes for ROS 1, as Spindle needs Python 3.10 or newer;
-decompress a bag to play it there.
+`ros2 bag play drive_small` with the decoder running gives the clouds again.
+
+Decoding takes about 10 ms. The encoder checks every cloud before it sends it, which takes about 0.2 s for a cloud of
+21,000 to 62,000 points on a laptop, so at 10 Hz it codes only a part of the clouds. In the first minute after the
+installation, while the codec compiles, both nodes lose the clouds that arrive. The nodes subscribe reliably where the
+publisher allows it, as a large cloud that a driver publishes best effort can get lost before it reaches the encoder.
+There are no live nodes for ROS 1, as Spindle needs Python 3.10 or newer: decompress a bag to play it there.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar

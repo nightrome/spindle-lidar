@@ -273,6 +273,14 @@ def decode_cloud(message, blob: bytes, config: spindle.LidarConfig) -> bytes:
     width, height, step = int(message.width), int(message.height), int(message.point_step)
     if header['points'] != width * height:
         raise ValueError('The coded cloud has {} points, the message says {}'.format(header['points'], width * height))
+    try:
+        return _decode(message, sections, config, width, height, step)
+    except (KeyError, IndexError, zstandard.ZstdError, struct.error) as e:
+        raise ValueError('The coded point cloud is damaged ({}: {})'.format(type(e).__name__, e)) from None
+
+
+def _decode(message, sections: dict, config: spindle.LidarConfig, width: int, height: int, step: int) -> bytes:
+    """ decode_cloud() for the sections of a blob. """
     zstd = zstandard.ZstdDecompressor()
     dtype = record_type(message)
     out = np.zeros(width * height, dtype=dtype)

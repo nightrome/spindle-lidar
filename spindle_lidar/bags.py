@@ -227,8 +227,8 @@ def _encode_in_worker(cloud: dict, bound: float) -> tuple:
     """ (the blob, '') or (None, why the cloud cannot be coded). """
     try:
         return pointcloud2.encode_cloud(types.SimpleNamespace(**cloud), _WORKER_CONFIG, bound), ''
-    except ValueError as e:
-        return None, str(e)
+    except Exception as e:         # A cloud that fails is kept as it is, and reported.
+        return None, '{}: {}'.format(type(e).__name__, e) if not isinstance(e, ValueError) else str(e)
 
 
 def _plain(message) -> dict:
@@ -268,12 +268,14 @@ def compress(source: str, out: str, topic: str, config: str, bound: float = 0.02
             # The messages in the order of the bag; a cloud waits for its worker.
             queue = collections.deque()
             announced = []
+            pending = [0]                      # The clouds in the queue that wait for their worker.
 
             def write_next() -> None:
                 connection, timestamp, raw, message, job = queue.popleft()
                 if job is None:
                     output.write(timestamp, raw, connection)
                     return
+                pending[0] -= 1
                 blob, reason = job.result()
                 if blob is None:
                     stats['raw'] += 1
@@ -301,9 +303,13 @@ def compress(source: str, out: str, topic: str, config: str, bound: float = 0.02
                     message = reader.deserialize(raw, connection.msgtype)
                     job = pool.submit(_encode_in_worker, _plain(message), bound)
                     queue.append((connection, timestamp, raw, message, job))
+                    pending[0] += 1
                 else:
                     queue.append((connection, timestamp, raw, None, None))
-                while queue and (queue[0][4] is None or queue[0][4].done() or len(queue) > 4 * workers):
+                while queue and (queue[0][4] is None or queue[0][4].done()):
+                    write_next()
+                # At most 4 clouds per worker wait. Other messages in between do not count: a bag has many.
+                while pending[0] > 4 * max(workers, 1):
                     write_next()
             while queue:
                 write_next()
