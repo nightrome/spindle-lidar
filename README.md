@@ -9,6 +9,7 @@
   <a href="https://github.com/nightrome/spindle-lidar/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
   <a href="#123d"><img src="https://img.shields.io/badge/123D-supported-2a78d6.svg" alt="123D"></a>
+  <a href="#ros"><img src="https://img.shields.io/badge/ROS_1_%7C_ROS_2-supported-22314e.svg" alt="ROS"></a>
 </p>
 
 <p align="center">
@@ -31,6 +32,8 @@ Spindle compresses the point clouds of spinning lidars, such as the lidars of nu
 You choose an error bound, 2 cm by default, and every decoded point lies within this distance of the original point.
 All points are kept in their original order, with their laser index, intensity and all other channels.
 A decoded sweep can therefore replace the original data, and labels that refer to points by their index stay valid.
+Spindle also works with [ROS](#ros): it compresses the lidar topic of ROS 1 and ROS 2 bags without a ROS
+installation, and two ROS 2 nodes compress and decompress a live point cloud stream.
 
 On nuScenes the lidar data takes 6.3 GB instead of 199 GB, and a sweep decodes in 2 ms on one CPU core.
 For the geometry Spindle needs 20% fewer bits than PACE, the published codec with the fewest bits, and 33% fewer than
@@ -49,7 +52,8 @@ the other channels. The number after each bar is the compression ratio over the 
 ```
 pip install spindle-lidar
 ```
-The extra `datasets` adds the readers of Argoverse 2, KITScenes and LAZ files, and `plot` the figures, e.g.
+The extra `datasets` adds the readers of Argoverse 2, KITScenes and LAZ files, `rosbag` the commands for
+[ROS](#ros) bags, and `plot` the figures, e.g.
 `pip install "spindle-lidar[datasets,plot]"`. To run the tests, the tutorial notebook or the scripts in `tools`, install
 from source instead:
 ```
@@ -172,6 +176,59 @@ per point, nuScenes 5.59 instead of 5.04), and 8 of the 13 lidars are within 5%.
   <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/bits_vs_bound.png" alt="Bits per point against the bound" width="49%">
   <img src="https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/errors.png" alt="The error of every point" width="49%">
 </p>
+
+## ROS
+Spindle codes `sensor_msgs/PointCloud2` as `point_cloud_interfaces/CompressedPointCloud2` with the format `spindle`,
+on `<topic>/spindle`. The decoded cloud has the layout of the original one: x, y and z are within the bound, the
+intensity keeps the ranking of the returns, the time is within the bound of its channel (or the rounding of its stored
+float) and every other field is exactly as it was. Points with NaN are kept as they were. The padding between the
+fields becomes zero.
+
+First make the configuration of your lidar from a bag with its raw clouds, as `spindle fit` does from files. A `ring`
+field helps: without one the laser of every point is recovered from the points, and the compression is lower.
+
+### Bags
+These commands read ROS 1 and ROS 2 bags and need no ROS installation:
+```
+pip install "spindle-lidar[rosbag]"
+spindle bag fit drive.bag --topic /points --name my_lidar
+spindle bag compress drive.bag drive_small.bag --topic /points --config my_lidar.json
+spindle bag decompress drive_small.bag drive_decoded.bag
+```
+For ROS 2, give the folder of a bag. Every other topic is copied byte for byte, with its time. The compressed bag holds
+the configuration on `<topic>/spindle/config`, so it decodes on its own. A cloud that cannot be coded, e.g. one with
+fields that the configuration does not describe, stays as it is. ROS 1 bags are written without chunk compression
+(`rosbag compress` can add it). Keep the original bags until you have checked the decoded ones: x, y, z and the
+intensity are not the original values.
+
+### ROS 2 nodes
+The package [ros2/spindle_lidar_ros](https://github.com/nightrome/spindle-lidar/tree/main/ros2/spindle_lidar_ros) has
+an encoder and a decoder node (tested on Humble and Jazzy). ROS is built against NumPy 1, so keep it:
+```
+sudo apt install ros-$ROS_DISTRO-point-cloud-interfaces
+git clone https://github.com/nightrome/spindle-lidar.git
+python3 -m pip install --upgrade pip              # The pip of Ubuntu 22.04 (Humble) cannot install Spindle.
+python3 -m pip install "./spindle-lidar[rosbag]" "numpy<2"        # Jazzy: add --break-system-packages.
+cp -r spindle-lidar/ros2/spindle_lidar_ros ~/ros2_ws/src/
+cd ~/ros2_ws && colcon build --packages-select spindle_lidar_ros && source install/setup.bash
+```
+```
+ros2 run spindle_lidar_ros encoder --ros-args -p config:=my_lidar.json      # points -> points/spindle
+ros2 run spindle_lidar_ros decoder                                          # points/spindle -> points
+```
+For another topic, remap `points`, `points/spindle` and `points/spindle/config` with `-r`. If both nodes see the same
+topics, e.g. on one machine, also remap the output of the decoder (`-r points:=points_decoded`), or its clouds go back
+into the encoder.
+
+The decoder takes the configuration from `<topic>/spindle/config`, which the encoder and compressed bags publish. So
+`ros2 bag play drive_small` with the decoder running gives the clouds again.
+
+On one core of a laptop, a nuScenes cloud (35,000 points) takes about 50 ms to code, with the check of every cloud
+before it is sent, and 5 ms to decode. So the encoder keeps up with a lidar at 10 Hz. Larger clouds take longer, and
+clouds that arrive while the encoder is still busy are dropped. In the first minute after the
+installation, while the codec compiles, both nodes lose the clouds that arrive. The nodes subscribe reliably where the
+publisher allows it, as a large cloud that a driver publishes best effort can get lost before it reaches the encoder.
+There are no live nodes for ROS 1, as Spindle needs Python 3.10 or newer: decompress a bag to play it there.
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar

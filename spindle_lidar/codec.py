@@ -1251,24 +1251,35 @@ def gather_two(pts0, cells0, pts1, cells1, canon, num_lasers, base1, a, b, out, 
             firing[i] = cells1[c] // num_lasers + base1
 
 
-def from_grid(points: np.ndarray) -> np.ndarray:
+def real_cells(points: np.ndarray) -> np.ndarray:
     """
-    The points of a nuScenes grid without its placeholders: a placeholder is a cell closer than PLACEHOLDER_DISTANCE to
-    the sensor position of its firing. The sensor positions are fitted to the grid. Both steps are compiled
+    Which cells of a nuScenes grid are real points: a placeholder is a cell closer than PLACEHOLDER_DISTANCE to the
+    sensor position of its firing. The sensor positions are fitted to the grid. Both steps are compiled
     (kernels_encode.fit_origins() and placeholder_distance()).
     :param points: <np.float32: N, 5>. A grid with placeholders, 32 points per firing.
-    :return: <np.float32: M, 5>. The points without the placeholders.
+    :return: <bool: N>. True for a real point, False for a placeholder (all True if N is not a multiple of 32).
     """
     NUM_RINGS, PLACEHOLDER_DISTANCE = 32, 0.01
     from .direction import origins
     from .kernels_encode import fit_origins, placeholder_distance
     if len(points) % NUM_RINGS != 0:
-        return points
+        return np.ones(len(points), dtype=bool)
     num_firings = len(points) // NUM_RINGS
     grid = points[:, :3].reshape(num_firings, NUM_RINGS, 3).astype(np.float32)
     sensor = origins(fit_origins(grid), num_firings)
     distance = placeholder_distance(np.ascontiguousarray(grid), np.ascontiguousarray(sensor, dtype=np.float64))
-    return points[distance >= PLACEHOLDER_DISTANCE]
+    return distance >= PLACEHOLDER_DISTANCE
+
+
+def from_grid(points: np.ndarray) -> np.ndarray:
+    """
+    The points of a nuScenes grid without its placeholders (see real_cells()).
+    :param points: <np.float32: N, 5>. A grid with placeholders, 32 points per firing.
+    :return: <np.float32: M, 5>. The points without the placeholders.
+    """
+    if len(points) % 32 != 0:
+        return points
+    return points[real_cells(points)]
 
 
 def real_points(points: np.ndarray, num_lasers: int) -> np.ndarray:
