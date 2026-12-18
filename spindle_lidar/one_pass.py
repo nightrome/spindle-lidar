@@ -833,6 +833,8 @@ def enc_int_fast(state, out, probs, ctx, value):
     enc_bit(state, out, probs, ctx, INT_SIGN, 1 if value < 0 else 0)
     m = abs(value)
     e = _bit_length(m)
+    if e > MAX_EXP:
+        raise ValueError('an integer of more than MAX_EXP bits cannot be coded')
     for i in range(1, e):
         enc_bit(state, out, probs, ctx, INT_PREFIX + i - 1, 1)
     if e < MAX_EXP:

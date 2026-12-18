@@ -9,12 +9,19 @@ import struct
 from typing import List, Tuple
 
 import numpy as np
-import zstandard
+
+try:
+    from compression import zstd as _zstd       # Python 3.14 and later: Zstandard in the standard library.
+except ImportError:
+    _zstd = None
+    import zstandard
 
 NUM_RINGS = 32             # The number of lasers of the nuScenes lidar.
 
 # Zstandard compression level used by default. Level 19 is slow to encode, but decoding speed is independent of it.
 ZSTD_LEVEL = 19
+# The error of a damaged Zstandard frame.
+ZstdError = _zstd.ZstdError if _zstd is not None else zstandard.ZstdError
 
 
 def pack(blobs: List[bytes], header: bytes = b'') -> bytes:
@@ -47,12 +54,20 @@ def unpack(payload: bytes, header_size: int = 0) -> Tuple[bytes, List[bytes]]:
 
 
 def zstd_compress(data: bytes, level: int = ZSTD_LEVEL) -> bytes:
-    """ Compress bytes with Zstandard. """
+    """
+    Compress bytes with Zstandard: with the module of the standard library from Python 3.14 on, else with the
+    package zstandard. Both use libzstd and give the same bytes for the same version of libzstd (1.5.6 and 1.5.7 give
+    the same bytes as well). The frame holds the size of the data.
+    """
+    if _zstd is not None:
+        return _zstd.compress(data, level=level)
     return zstandard.ZstdCompressor(level=level).compress(data)
 
 
 def zstd_decompress(data: bytes) -> bytes:
     """ Decompress bytes with Zstandard. """
+    if _zstd is not None:
+        return _zstd.decompress(data)
     return zstandard.ZstdDecompressor().decompress(data)
 
 

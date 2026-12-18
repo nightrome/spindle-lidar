@@ -104,30 +104,48 @@ The [paper](https://arxiv.org/abs/2611.37689) explains each step, and
 Spindle file.
 
 ## Supported lidars
-Spindle comes with a tested configuration for 13 lidars in 10 datasets, and reads the data of each dataset as it is
-downloaded.
+Spindle comes with tested configurations for the spinning lidars of 17 datasets, and reads the data of each dataset as
+it is downloaded. The table gives the bits per point at 2 cm. The rows above the line are the lidars of the paper,
+measured on 1,000 sweeps drawn at random over all sequences (nuScenes: the 6,008 keyframes of the test split,
+KITScenes VLS-128: 702 sweeps). The rows below the line are not in the paper, and all but `zod_file` are new in
+1.1.1: they were fitted on some sweeps of each dataset and measured on 10 other sweeps (3 per log for KITScenes), where
+every point was within 2 cm and no sweep had to be stored as it is. Such small samples are less precise: with 5 sweeps,
+the lidars of the paper differ from the paper by up to 13% (see below). Rows with several configurations list them in
+order. `zod_file` was not measured on its own.
 
-| Configuration | Lidar | Dataset | Folder to give |
-|---|---|---|---|
-| `nuscenes_hdl32e` | Velodyne HDL-32E | nuScenes | the nuScenes folder, with `samples/LIDAR_TOP` and `sweeps/LIDAR_TOP` |
-| `kitti_hdl64e` | Velodyne HDL-64E | KITTI odometry, SemanticKITTI | `dataset/sequences` |
-| `kitti360_hdl64e` | Velodyne HDL-64E | KITTI-360 | `data_3d_raw` |
-| `waymo_top` | Waymo top lidar (64 beams) | Waymo Open Dataset v1.4 | a folder with the `.tfrecord` segments |
-| `av2_vlp32c` | 2 x Velodyne VLP-32C | Argoverse 2 sensor | the dataset folder, with `train/<log>/sensors/lidar` |
-| `once_40beam` | 40-beam roof lidar | ONCE | `data` |
-| `vod_hdl64` | Velodyne HDL-64 S3 | View-of-Delft | `lidar`, with `training/velodyne` |
-| `zod_vls128` | Velodyne VLS-128 | Zenseact Open Dataset | the dataset folder, with `single_frames` |
-| `zod_vlp16` | 2 x Velodyne VLP-16 | Zenseact Open Dataset | the dataset folder, with `single_frames` |
-| `zod_file` | all three lidars of a ZOD sweep | Zenseact Open Dataset | the dataset folder, with `single_frames` |
-| `truckscenes_pandar64` | Hesai Pandar64 | MAN TruckScenes | `samples`, with `LIDAR_LEFT` |
-| `truckscenes_top_front` | 64-beam lidar | MAN TruckScenes | `samples`, with `LIDAR_TOP_FRONT` |
-| `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
-| `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the dataset folder, with `data/<split>/<log>.tar` |
+| Configuration | Lidar | Dataset | Folder to give | Bits per point |
+|---|---|---|---|---|
+| `nuscenes_hdl32e` | Velodyne HDL-32E | nuScenes | the nuScenes folder, with `samples/LIDAR_TOP` and `sweeps/LIDAR_TOP` | 5.04 |
+| `kitti_hdl64e` | Velodyne HDL-64E | KITTI odometry, SemanticKITTI | `dataset/sequences` | 7.65 |
+| `kitti360_hdl64e` | Velodyne HDL-64E | KITTI-360 | `data_3d_raw` | 6.58 |
+| `waymo_top` | Waymo top lidar (64 beams) | Waymo Open Dataset v1.4 | a folder with the `.tfrecord` segments | 10.99 |
+| `av2_vlp32c` | 2 x Velodyne VLP-32C | Argoverse 2 sensor | the dataset folder, with `train/<log>/sensors/lidar` | 9.65 |
+| `once_40beam` | 40-beam roof lidar | ONCE | `data` | 5.98 |
+| `vod_hdl64` | Velodyne HDL-64 S3 | View-of-Delft | `lidar`, with `training/velodyne` | 3.11 |
+| `zod_vls128` | Velodyne VLS-128 | Zenseact Open Dataset | the dataset folder, with `single_frames` | 7.48 |
+| `zod_vlp16` | 2 x Velodyne VLP-16 | Zenseact Open Dataset | the dataset folder, with `single_frames` | 6.32 |
+| `truckscenes_pandar64` | Hesai Pandar64 | MAN TruckScenes | `samples`, with `LIDAR_LEFT` | 9.57 |
+| `truckscenes_top_front` | 64-beam lidar | MAN TruckScenes | `samples`, with `LIDAR_TOP_FRONT` | 6.13 |
+| `kitscenes_vls128` | Velodyne VLS-128 | KITScenes | the dataset folder, with `data/<split>/<log>.tar` | 9.62 |
+| `kitscenes_ot128` | Hesai OT128, two returns | KITScenes | the dataset folder, with `data/<split>/<log>.tar` | 5.37 |
+| **Not in the paper** | | | | |
+| `zod_file` | all three lidars of a ZOD sweep | Zenseact Open Dataset | the dataset folder, with `single_frames` | - |
+| `kitscenes_corner` | 2 corner lidars (32 lasers) | KITScenes | the folder with the logs, `<log>/lidar_corner_left` | 4.03 to 4.20 |
+| `waymo_front`, `waymo_rear`, `waymo_side_left`, `waymo_side_right` | Waymo short-range lidars (200 beams) | Waymo Open Dataset v1.4 | a folder with the `.tfrecord` segments | 9.57 / 9.84 / 9.72 / 9.26 |
+| `nuplan_merged` | 3 x Hesai Pandar40P, 2 x Hesai Pandar20P | nuPlan | `sensor_blobs/<split>`, with `<log>/MergedPointCloud` | 8.95 |
+| `nureasoning_merged` | five 128-laser lidars | nuReasoning | the folder with the clips, `<clip>/lidar` | 25.21 |
+| `pandaset_pandar64` | Hesai Pandar64 | PandaSet | the dataset folder, with `<sequence>/lidar` | 8.12 |
+| `physical_ai_av_top` | 128-beam top lidar | NVIDIA PhysicalAI-AV | the dataset folder, with `lidar/lidar_top_360fov` | 4.71 |
+| `ncore_top` | 128-beam top lidar | NVIDIA NCore | the folder with the clips | 6.28 |
+| `griffin_top` | 128-laser lidar | Griffin | `vehicle-side/lidar/lidar_top` | 10.76 |
+| `truckdrive_ouster_forward_center`, `truckdrive_ouster_sideward_left`, `truckdrive_ouster_sideward_right` | Ouster OS2-128 | TruckDrive | `lidar/ouster/<lidar>/points` of a scene | 10.12 / 10.33 / 10.44 |
 
 To list the sweeps of a dataset, give its folder: `api.list_sweeps(config, '/data/kitti/dataset/sequences')`.
 Waymo is read without TensorFlow. For nuScenes, Spindle codes the points that the nuScenes devkit keeps.
 Argoverse 2 and Zenseact store points of the same time in no fixed order, so Spindle sorts these points by lidar and
-laser.
+laser. PhysicalAI-AV and NCore store their points in an order that carries no information, so Spindle sorts them by
+time and laser. nuPlan and nuReasoning merge their five lidars into one file without the poses of the lidars: Spindle
+codes each lidar in its own frame, with a pose that it fits to the points and stores.
 
 ![Decoded sweeps of six lidars](https://raw.githubusercontent.com/nightrome/spindle-lidar/main/docs/figures/gallery.png)
 
@@ -203,7 +221,8 @@ intensity are not the original values.
 
 ### ROS 2 nodes
 The package [ros2/spindle_lidar_ros](https://github.com/nightrome/spindle-lidar/tree/main/ros2/spindle_lidar_ros) has
-an encoder and a decoder node (tested on Humble and Jazzy). ROS is built against NumPy 1, so keep it:
+an encoder and a decoder node. CI tests them on Humble and Jazzy: `ros2/ci.sh` runs the steps below in a container and
+checks the nodes with `ros2/check_nodes.py`. ROS is built against NumPy 1, so keep it:
 ```
 sudo apt install ros-$ROS_DISTRO-point-cloud-interfaces
 git clone https://github.com/nightrome/spindle-lidar.git
@@ -225,14 +244,15 @@ The decoder takes the configuration from `<topic>/spindle/config`, which the enc
 
 On one core of a laptop, a nuScenes cloud (35,000 points) takes about 50 ms to code, with the check of every cloud
 before it is sent, and 5 ms to decode. So the encoder keeps up with a lidar at 10 Hz. Larger clouds take longer, and
-clouds that arrive while the encoder is still busy are dropped. In the first minute after the
-installation, while the codec compiles, both nodes lose the clouds that arrive. The nodes subscribe reliably where the
-publisher allows it, as a large cloud that a driver publishes best effort can get lost before it reaches the encoder.
+clouds that arrive while the encoder is still busy are dropped. In the first minute after the installation, while
+the codec compiles, both nodes lose the clouds that arrive. The nodes subscribe reliably where the publisher allows it,
+as a large cloud that a driver publishes best effort can get lost before it reaches the encoder.
 There are no live nodes for ROS 1, as Spindle needs Python 3.10 or newer: decompress a bag to play it there.
+
 
 ## 123D
 [123D](https://github.com/kesai-labs/py123d) stores many driving datasets in one format. Spindle adds itself as a lidar
-codec of py123d 0.7.0 (`pip install "spindle-lidar[py123d]"`):
+codec of py123d 0.7 to 0.9 (`pip install "spindle-lidar[py123d]"`):
 ```python
 from spindle_lidar import py123d_codec
 
@@ -240,24 +260,47 @@ py123d_codec.install()                                    # Once, before 123D wr
 writer_config = py123d_codec.log_writer_config(bound=0.02)
 ```
 Pass `writer_config` where 123D takes its `LogWriterConfig`. The reader of 123D then decodes Spindle sweeps by itself.
-This works for nuScenes, KITTI-360, Argoverse 2 and Waymo, and every row and feature of 123D comes back.
+This works for every dataset of 123D with a spinning lidar, and every row and feature of 123D comes back. Spindle ships
+configurations fitted on the sweeps of 123D (`<dataset>_123d_<lidar>`). A lidar without one gets a configuration
+fitted on its first sweep, which its blobs carry. Every blob that names a shipped configuration also stores a short
+hash of it, so a blob is never decoded with another configuration.
 
-### Why the sizes in 123D differ
-Through 123D some sweeps are larger than in the paper, because 123D changes the data and the adapter must give back
-everything that 123D stores. Bits per point at 2 cm on 6 sweeps of each dataset (nuScenes: 294 sweeps of 3 scenes):
+### Bits per point in 123D
+Bits per point at 2 cm, counting the whole stored blob, header included. kedec is the other lidar codec of 123D, and
+the last column is the codec that 123D uses by default for the dataset.
 
-| Dataset | Original data | Through 123D | Why |
+| Dataset | Spindle in 123D | kedec | 123D's default codec |
 |---|---|---|---|
-| KITTI-360 | 6.79 | 6.79 | |
-| Argoverse 2 | 9.70 | 9.82 | 123D rounds the timestamps to microseconds, which code less well than the original nanoseconds. |
-| Waymo | 10.58 | 12.28 | 123D includes four short-range lidars (10% of the points) without a tested configuration, stored at about 26 bits per point. The top lidar alone takes 10.71: 123D moves every point with the pose of the car, so Spindle codes it with a slightly tighter bound. |
-| nuScenes | 4.97 | 4.97 (`near='drop'`), 7.28 (`near='keep'`) | 123D keeps the points within 1 m of the sensor, which the nuScenes devkit removes. `near='keep'` (the default) stores them as well. |
+| Argoverse 2 | **9.3** | 17.4 | 56.1 (ipc_zstd) |
+| CARLA (LEAD) | **7.3** | 13.0 | 15.1 (LAZ) |
+| Griffin | **12.0** | 19.3 | 34.8 (LAZ) |
+| KITScenes (7 lidars, Velodyne roof lidar) | **17.1** | 29.9 | 101.8 (ipc_lz4) |
+| KITScenes (7 lidars, Hesai OT128 roof lidar) | **16.6** | 26.5 | |
+| KITTI-360 | **6.9** | 15.6 | 17.3 (LAZ) |
+| NCore | **6.5** | 10.2 | 41.2 (LAZ) |
+| nuPlan (5 lidars) | **9.1** | 25.2 | 35.2 (LAZ) |
+| nuReasoning (5 lidars) | **23.6** | 35.7 | 46.5 (LAZ) |
+| nuScenes | **5.4** | 13.0 | 29.3 (LAZ) |
+| ONCE | **5.4** | 6.6 | 29.2 (LAZ) |
+| PandaSet (PandarGT on kedec) | **16.7** | 18.7 | 40.1 (LAZ) |
+| PhysicalAI-AV | **4.3** | 7.4 | 43.2 (LAZ) |
+| TruckDrive Ousters | **4.8** | 12.1 | 26.1 to 28.8 (LAZ) |
+| Waymo (5 lidars) | **10.4** | 39.5 | 47.6 (LAZ) |
+| ZOD (3 lidars) | **12.8** | 15.7 | 50.0 (LAZ) |
 
-The sizes leave out a fixed header of 140 to 700 bytes per sweep (the configuration, the bound, the pose of the lidar
-and the list of features), which the reader of 123D needs because it gets only the stored bytes of a sweep.
+The Spindle and kedec columns code the same sweeps, the first sweeps of 1 to 8 logs per dataset. The last column was
+measured on other sweeps of the same datasets. Where 123D picks the codec per lidar, the four raster lidars of KITScenes
+and the PandarGT of PandaSet, which do not spin, are coded on Spindle's grid or with kedec, whichever is smaller, and
+TruckDrive's Aevas stay with kedec.
 
-For Waymo, 123D stores the intensity as 8 bits, which wraps around for the brightest returns. Against this intensity
-the rank correlation of Spindle can be slightly below 0.98 (0.9797 at worst on our test frames).
+Through 123D some sweeps differ in size from the original data, because 123D changes the data and the adapter must give
+back everything that 123D stores. For example, 123D keeps the points of nuScenes within 1 m of the sensor, which the
+nuScenes devkit removes (`near='keep'`, the default, stores them as well), and it moves the points of Waymo and ZOD
+with the pose of the car.
+
+In every sweep, the decoded intensity of every lidar keeps a rank correlation of at least 0.98 with the intensity that
+123D stores. Where the codec alone would fall short, the intensity of the few rows whose rank moved most is stored
+exactly.
 
 ## Tests
 ```

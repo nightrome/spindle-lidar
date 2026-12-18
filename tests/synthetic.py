@@ -109,3 +109,38 @@ def two_lidar_sweep(histogram: np.ndarray, seed: int = 0) -> dict:
     side[:, :3] += np.array([0.4, 1.1, -0.3], dtype=np.float32)
     side[:, 4] += 64
     return {'points': np.concatenate([main, side])}
+
+
+def carla_like_sweep(num_lasers: int = 32, firings: int = 900, seed: int = 0, sky: tuple = (),
+                     drive: float = 0.0) -> dict:
+    """
+    A sweep that looks like one of CARLA's ray-cast lidar as LEAD stores it: four parts of half a turn each (the rear
+    half, the front half, the front half again and the rear half again), every part laser by laser from the top
+    laser down, about half of the rays dropped at random. The lidar is 2 m above the ground in a round wall.
+    :param num_lasers: The number of lasers.
+    :param firings: The number of rays of a laser in a full turn.
+    :param seed: The seed of the dropped rays.
+    :param sky: The lasers that see nothing in the first part (as the top lasers of CARLA in an open field).
+    :param drive: How far the car drove between the two frames of the sweep, in meters: the last two parts (the frame
+                  before) are that far behind the lidar.
+    :return: {'points': <np.float32: N, 5> x, y, z, intensity, laser of the part (part times num_lasers plus laser)}.
+    """
+    rng = np.random.default_rng(seed)
+    elevation = np.radians(np.linspace(10.0, -30.0, num_lasers))
+    rows = []
+    # Clockwise half turns: the rear half from -90 degrees through 180 to 90, the front half from 90 through 0 to -90.
+    for part, start in enumerate((-0.5 * np.pi, 0.5 * np.pi, 0.5 * np.pi + 0.01, -0.5 * np.pi + 0.01)):
+        for laser in range(num_lasers):
+            if part == 0 and laser in sky:
+                continue
+            azimuth = start - np.pi * np.arange(firings // 2) / (firings // 2)
+            el = elevation[laser]
+            wall = 15 + 5 * np.sin(2 * azimuth)
+            r = np.minimum(wall, 2.0 / np.tan(-el)) / np.cos(el) if el < -0.01 else wall / np.cos(el)
+            keep = rng.random(len(azimuth)) > 0.45
+            x = r * np.cos(el) * np.cos(azimuth)
+            y = r * np.cos(el) * np.sin(azimuth)
+            z = r * np.sin(el)
+            x = x - drive if part >= 2 else x
+            rows.append(np.column_stack([x, y, z, np.ones(len(x)), np.full(len(x), part * num_lasers + laser)])[keep])
+    return {'points': np.concatenate(rows).astype(np.float32)}

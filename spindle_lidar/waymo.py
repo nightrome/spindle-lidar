@@ -3,7 +3,7 @@
 """
 The top lidar of the Waymo Open Dataset (v1.4, the official TFRecord files of the segments), read without TensorFlow:
 the TFRecord container, the protobuf fields and the compressed range images are parsed here. The main functions are
-read_top() and sweep_from_top().
+read_top() and sweep_from_top(). read_top() also reads the four short-range lidars (see LIDARS).
 """
 
 import struct
@@ -98,6 +98,8 @@ def tfrecord(path: str, index: int) -> Optional[bytes]:
 
 
 TOP = 1                     # LaserName.TOP.
+# The lidars of a frame by name (LaserName): the top lidar and the four short-range lidars.
+LIDARS = {'TOP': 1, 'FRONT': 2, 'SIDE_LEFT': 3, 'SIDE_RIGHT': 4, 'REAR': 5}
 
 
 def packed_doubles(wire: int, value) -> List[float]:
@@ -110,32 +112,39 @@ def packed_doubles(wire: int, value) -> List[float]:
     return list(np.frombuffer(bytes(value), dtype='<f8'))
 
 
-def read_top(path: str, index: int) -> Optional[dict]:
+def read_top(path: str, index: int, lidar: int = TOP) -> Optional[dict]:
     """
-    The top lidar of one frame of a segment.
+    The top lidar of one frame of a segment, or another lidar of the frame.
     :param path: The TFRecord file of the segment.
     :param index: The frame.
+    :param lidar: The lidar (LaserName, see LIDARS). The four short-range lidars store no beam inclinations: their
+                  beams (the 200 rows of the range image) are spread evenly between the smallest and the largest
+                  inclination of the calibration, as in the devkit (range_image_utils.compute_inclination()). They
+                  store no pose of every pixel.
     :return: None if the file has fewer frames, else a dict with 'range_image' <np.float32: 64, 2650, 4> (the first
-             return), 'inclinations' <np.float64: 64> (as stored, the lowest beam first), 'extrinsic'
-             <np.float64: 4, 4>, and the sizes in bytes of what Waymo stores for it: 'stored_range_image' (the
-             compressed range image of the first return), 'stored_pose' (the compressed pose of every pixel).
+             return; 200, 600, 4 for a short-range lidar), 'inclinations' <np.float64: 64> (as stored, the lowest beam
+             first), 'extrinsic' <np.float64: 4, 4>, and the sizes in bytes of what Waymo stores for it:
+             'stored_range_image' (the compressed range image of the first return), 'stored_pose' (the compressed pose
+             of every pixel).
     """
     frame = tfrecord(path, index)
     if frame is None:
         return None
-    out = {}
+    out, bounds = {}, {}
     for num, wire, value in proto_fields(memoryview(frame)):
         if num == 1:                                    # Frame.context.
             for n2, w2, cal in proto_fields(value):
                 if n2 != 3:                             # Context.laser_calibrations.
                     continue
                 fields = list(proto_fields(cal))
-                if not any(n == 1 and v == TOP for n, w, v in fields):
+                if not any(n == 1 and v == lidar for n, w, v in fields):
                     continue
                 incl = []
                 for n3, w3, v3 in fields:
                     if n3 == 2:                         # beam_inclinations.
                         incl += packed_doubles(w3, v3)
+                    elif n3 in (3, 4):                  # beam_inclination_min, beam_inclination_max.
+                        bounds[n3] = packed_doubles(w3, v3)[0]
                     elif n3 == 5:                       # extrinsic (Transform.transform, 16 doubles, row major).
                         tr = []
                         for n4, w4, v4 in proto_fields(v3):
@@ -144,7 +153,7 @@ def read_top(path: str, index: int) -> Optional[dict]:
                 out['inclinations'] = np.array(incl)
         elif num == 5:                                  # Frame.lasers.
             fields = list(proto_fields(value))
-            if not any(n == 1 and v == TOP for n, w, v in fields):
+            if not any(n == 1 and v == lidar for n, w, v in fields):
                 continue
             for n2, w2, image in fields:
                 if n2 != 2:                             # Laser.ri_return1.
@@ -155,6 +164,10 @@ def read_top(path: str, index: int) -> Optional[dict]:
                         out['range_image'] = matrix_float(bytes(blob))
                     elif n3 == 4:                       # RangeImage.range_image_pose_compressed.
                         out['stored_pose'] = len(blob)
+    if 'range_image' in out and len(out.get('inclinations', [])) == 0:
+        # No beam inclinations stored (the short-range lidars): the beams are spread evenly, the lowest first.
+        height = out['range_image'].shape[0]
+        out['inclinations'] = bounds[3] + (np.arange(height) + 0.5) / height * (bounds[4] - bounds[3])
     return out
 
 

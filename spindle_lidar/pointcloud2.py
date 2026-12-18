@@ -15,7 +15,7 @@ the fields (padding) become zero.
 The coded cloud is one blob:
 - 4 bytes 'SPPC', 1 byte the version (1), 4 bytes the length of the header (uint32, little-endian);
 - the header, JSON: {'config': name, 'sha256': config_hash(), 'points': N, 'sections': [[name, bytes], ...]};
-- the sections: 'spindle' (a Spindle file, api.encode(), of the kept points), and compressed with zstandard 'dropped'
+- the sections: 'spindle' (a Spindle file, api.encode(), of the kept points), and compressed with Zstandard 'dropped'
   (the uint32 positions of the points that are not kept), 'records' (their bytes), 'order' (uint32, the position among
   the kept points of every decoded point, if the codec changed the order) and 'field:<name>' (a field as it was).
 """
@@ -26,10 +26,10 @@ import struct
 from typing import Dict, Optional
 
 import numpy as np
-import zstandard
 
 from . import api
 from . import codec as spindle
+from . import packing
 from . import readers
 
 MAGIC = b'SPPC'
@@ -104,7 +104,7 @@ def check_config(config: spindle.LidarConfig) -> None:
 def _read_sweep(config: spindle.LidarConfig, points: np.ndarray) -> dict:
     """ readers.read() and the order rule for the points of a cloud. """
     fields = {name: points[name].astype(points[name].dtype.newbyteorder('=')) for name in points.dtype.names}
-    sweep = readers.read_generic(config['reader'], 'PointCloud2', fields)
+    sweep = readers.read_generic(config['reader'], fields)
     if config['reader'].get('laser_index') in ('turns', 'elevation_rank'):
         sweep['points'][:, 4] = readers.limit_lasers(sweep['points'][:, :3], sweep['points'][:, 4],
                                                      api.num_laser_indices(config))
@@ -213,12 +213,11 @@ def encode_cloud(cloud, config: spindle.LidarConfig, bound: float = 0.02) -> byt
     missing = {names[c] for c in 'xyz'} - set(original.dtype.names or ())
     if missing:
         raise ValueError('The cloud has no fields {}'.format(sorted(missing)))
-    zstd = zstandard.ZstdCompressor(level=10)
     sweep = _read_sweep(config, original) if len(original) else None
     if sweep is None or len(sweep['points']) == 0:
         return _pack(config, len(original), [
-            ('dropped', zstd.compress(np.arange(len(original), dtype='<u4').tobytes())),
-            ('records', zstd.compress(original.tobytes()))])
+            ('dropped', packing.zstd_compress(np.arange(len(original), dtype='<u4').tobytes(), 10)),
+            ('records', packing.zstd_compress(original.tobytes(), 10))])
     # Decoded point k is the point where[k] of the cloud.
     order = sweep.get('order', np.arange(len(sweep['index'])))
     where = sweep['index'][order]
@@ -233,10 +232,10 @@ def encode_cloud(cloud, config: spindle.LidarConfig, bound: float = 0.02) -> byt
     data = api.encode(config, sweep, bound)
     sections = [('spindle', data)]
     if len(dropped):
-        sections += [('dropped', zstd.compress(dropped.astype('<u4').tobytes())),
-                     ('records', zstd.compress(original[dropped].tobytes()))]
+        sections += [('dropped', packing.zstd_compress(dropped.astype('<u4').tobytes(), 10)),
+                     ('records', packing.zstd_compress(original[dropped].tobytes(), 10))]
     if not np.array_equal(where, kept):
-        sections.append(('order', zstd.compress(np.searchsorted(kept, where).astype('<u4').tobytes())))
+        sections.append(('order', packing.zstd_compress(np.searchsorted(kept, where).astype('<u4').tobytes(), 10)))
 
     # Check what a receiver will get, in the type of the cloud.
     restored = np.zeros(len(original), dtype=original.dtype)
@@ -259,7 +258,7 @@ def encode_cloud(cloud, config: spindle.LidarConfig, bound: float = 0.02) -> byt
         else:
             ok = name in allowed and _as_promised(original[name][kept], restored[name][kept], allowed[name])
         if not ok:
-            sections.append(('field:' + name, zstd.compress(original[name].tobytes())))
+            sections.append(('field:' + name, packing.zstd_compress(original[name].tobytes(), 10)))
     return _pack(config, len(original), sections)
 
 
@@ -281,32 +280,31 @@ def decode_cloud(message, blob: bytes, config: spindle.LidarConfig) -> bytes:
         raise ValueError('The coded cloud has {} points, the message says {}'.format(header['points'], width * height))
     try:
         return _decode(message, sections, config, width, height, step)
-    except (KeyError, IndexError, zstandard.ZstdError, struct.error) as e:
+    except (KeyError, IndexError, packing.ZstdError, struct.error) as e:
         raise ValueError('The coded point cloud is damaged ({}: {})'.format(type(e).__name__, e)) from None
 
 
 def _decode(message, sections: dict, config: spindle.LidarConfig, width: int, height: int, step: int) -> bytes:
     """ decode_cloud() for the sections of a blob. """
-    zstd = zstandard.ZstdDecompressor()
     dtype = record_type(message)
     out = np.zeros(width * height, dtype=dtype)
-    dropped = np.frombuffer(zstd.decompress(sections['dropped']), dtype='<u4') if 'dropped' in sections else []
+    dropped = np.frombuffer(packing.zstd_decompress(sections['dropped']), dtype='<u4') if 'dropped' in sections else []
     keep = np.ones(len(out), dtype=bool)
     keep[dropped] = False
     kept = np.flatnonzero(keep)
     if 'spindle' in sections:
         where = kept
         if 'order' in sections:
-            where = kept[np.frombuffer(zstd.decompress(sections['order']), dtype='<u4')]
+            where = kept[np.frombuffer(packing.zstd_decompress(sections['order']), dtype='<u4')]
         _restore(config, api.decode(sections['spindle'], config), out, where)
     for name, data in sections.items():
         if name.startswith('field:'):
             field = name[len('field:'):]
-            out[field] = np.frombuffer(zstd.decompress(data), dtype=dtype[field])
+            out[field] = np.frombuffer(packing.zstd_decompress(data), dtype=dtype[field])
     raw = out.view(np.uint8).reshape(len(out), step)
     if 'records' in sections:
         # Byte for byte, with their padding.
-        raw[dropped] = np.frombuffer(zstd.decompress(sections['records']), dtype=np.uint8).reshape(-1, step)
+        raw[dropped] = np.frombuffer(packing.zstd_decompress(sections['records']), dtype=np.uint8).reshape(-1, step)
     row = int(message.row_step) if height > 1 else width * step
     if row == width * step:
         return raw.tobytes()

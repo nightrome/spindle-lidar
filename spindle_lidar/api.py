@@ -68,8 +68,11 @@ def num_laser_indices(config: spindle.LidarConfig) -> int:
     """
     The number of laser indices of a sweep of a configuration (all lidars and all parts of the file).
     :param config: The configuration.
-    :return: The number of laser indices.
+    :return: The number of laser indices, or None for a configuration without lasers (a lidar that does not spin, stored
+             on the grid).
     """
+    if 'lasers' not in config.data and 'parts' not in config.data:
+        return None
     if 'parts' in config.data:
         return max(int(p['lasers'][1]) for p in config['parts'])
     return len(config['lasers']['ring_of_row']) * int(config.get('lidars', 1))
@@ -130,17 +133,27 @@ def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02) -> byt
     if len(shape) != 2 or shape[1] < 5:
         raise ValueError('The points of a sweep are an array with a row per point and the columns x, y, z, intensity '
                          'and laser, not an array of shape {}'.format(shape))
+    if 'part_shifts' in sweep:
+        raise ValueError('A Spindle file does not store the moves of the parts of a sweep (reader option run_shift); '
+                         'the 123D adapter does')
     poses = sweep.get('lidars')
-    payload = spindle.SpindleCodec(config, bound, poses).encode(sweep['points'], sweep.get('column'),
-                                                               sweep.get('extra'))
+    # Points in another frame than that of the lidar (PandaSet: the world) are coded in the frame of the lidar, a bit
+    # inside the bound for the rounding of the points to float32 there.
+    tol = bound * FRAME_SHARE if 'frame_pose' in sweep else bound
+    payload = spindle.SpindleCodec(config, tol, poses).encode(sweep['points'], sweep.get('column'), sweep.get('extra'))
     name = config.name.encode('ascii')
     header = MAGIC + struct.pack('<BB', VERSION, len(name)) + name + struct.pack('<d', bound)
-    if not poses_in_header(config):
+    if 'frame_pose' in sweep:
+        poses = [sweep['frame_pose']]     # The pose of the lidar in the frame of the file.
+    elif not poses_in_header(config):
         poses = None                 # Fitted by the reader and stored in the payload (ZOD).
     header += struct.pack('<B', len(poses or []))
     for rot, trans in poses or []:
         header += np.concatenate([np.asarray(rot, np.float64).ravel(), np.asarray(trans, np.float64)]).tobytes()
     return header + payload
+
+
+FRAME_SHARE = 0.995     # The share of the bound for points coded in the frame of their lidar (see encode()).
 
 
 def decode(data: bytes, config: Optional[Union[str, spindle.LidarConfig]] = None) -> dict:
@@ -149,7 +162,8 @@ def decode(data: bytes, config: Optional[Union[str, spindle.LidarConfig]] = None
     :param data: The file, as bytes.
     :param config: The configuration, if it is not a shipped one (a LidarConfig or a path).
     :return: {'points': <np.float32: N, 5> x, y, z, intensity, laser in the order of read_sweep() (the order of the
-             original file, except that Argoverse 2 and ZOD sort the points of the same time by lidar and laser),
+             original file, except that Argoverse 2 and ZOD sort the points of the same time by lidar and laser;
+             float64 in the frame of the file if that is not the frame of the lidar, PandaSet: the world),
              'extra': the other channels, 'lidar': the name of the configuration, 'bound': the bound in meters}.
     """
     if data[:4] == b'SP3D':
@@ -179,11 +193,17 @@ def decode(data: bytes, config: Optional[Union[str, spindle.LidarConfig]] = None
         config = load_config(name)
     elif isinstance(config, str):
         config = load_config(config)
-    codec = spindle.SpindleCodec(config, bound, poses or None)
+    frame = 'frame_pose' in config['reader'] and len(poses) == 1
+    codec = spindle.SpindleCodec(config, bound, None if frame else poses or None)
     try:
         points = codec.decode(data[i:])
     except (IndexError, struct.error) as e:
         raise ValueError('The Spindle file is cut off or damaged ({}: {})'.format(type(e).__name__, e)) from None
     if config.get('grid', {}).get('source') == 'placeholders':
         points = spindle.from_grid(points)       # nuScenes: drop the placeholders of the grid.
+    if frame:
+        # Back to the frame of the file (PandaSet: the world), in float64.
+        rot, trans = poses[0]
+        points = points.astype(np.float64)
+        points[:, :3] = points[:, :3] @ rot.T + trans
     return {'points': points, 'extra': codec.last_extra, 'lidar': name, 'bound': bound}

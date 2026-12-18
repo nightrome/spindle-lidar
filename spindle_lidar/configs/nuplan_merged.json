@@ -1,0 +1,366 @@
+{
+ "name": "nuplan_merged",
+ "lidar": "Hesai Pandar40P (top) and Hesai Pandar40P (left) and Hesai Pandar40P (right) and Hesai Pandar20P (back) and Hesai Pandar20P (front)",
+ "datasets": [
+  "nuPlan"
+ ],
+ "format_version": 5,
+ "reader": {
+  "format": "pcd",
+  "folders": [
+   "*/MergedPointCloud"
+  ],
+  "extension": ".pcd",
+  "one_per_folder": false,
+  "fields": {
+   "x": "x",
+   "y": "y",
+   "z": "z",
+   "intensity": "intensity",
+   "laser": "ring"
+  },
+  "extra_fields": [],
+  "lidar_field": "lidar_info",
+  "lidar_lasers": 40,
+  "intensity_scale": 1,
+  "laser_index": "stored",
+  "order_rule": "file",
+  "layout": "the folder sensor_blobs/<split> of nuPlan, with <log>/MergedPointCloud/<token>.pcd: one cloud of the five lidars of the car (lidar_info 0 to 4, one lidar after the other: by their fitted positions the top, left and right Pandar40P and the back and front Pandar20P; the database names the model 'Hesai Pandar 40P-T/40P-LA/40P-RA/20P-F/20P-B') in the frame of the car, with intensity and ring (0 to 39, or 0 to 19 for the Pandar20P). The database gives only the pose of the merged cloud (the identity), not those of the lidars.",
+  "lidar_poses": {
+   "fit": "rotation",
+   "lasers_per_lidar": 40,
+   "first_laser": 0,
+   "elevations_deg": [
+    [
+     -16.3874,
+     -14.7981,
+     -13.1888,
+     -12.2138,
+     -11.227,
+     -10.2358,
+     -9.2326,
+     -8.2251,
+     -7.2217,
+     -6.2141,
+     -5.8754,
+     -5.5413,
+     -5.2029,
+     -4.8631,
+     -4.5282,
+     -4.1897,
+     -3.8494,
+     -3.5129,
+     -3.1737,
+     -2.8353,
+     -2.4975,
+     -2.1588,
+     -1.8201,
+     -1.4818,
+     -1.142,
+     -0.8021,
+     -0.4632,
+     -0.1237,
+     0.2154,
+     0.554,
+     0.8931,
+     1.2311,
+     1.5694,
+     1.907,
+     2.9215,
+     4.6085,
+     7.2848,
+     9.9418,
+     12.2213,
+     14.7816
+    ],
+    [
+     -25.9076,
+     -22.8421,
+     -19.3397,
+     -16.3775,
+     -14.043,
+     -12.0076,
+     -9.9753,
+     -8.9529,
+     -7.9262,
+     -7.2424,
+     -6.5646,
+     -5.8806,
+     -5.5429,
+     -5.2031,
+     -4.8612,
+     -4.5195,
+     -4.1805,
+     -3.8385,
+     -3.4974,
+     -3.1559,
+     -2.8146,
+     -2.4768,
+     -2.1367,
+     -1.7947,
+     -1.4529,
+     -1.1152,
+     -0.7747,
+     -0.4359,
+     -0.0999,
+     0.2355,
+     0.5712,
+     0.9109,
+     1.2504,
+     1.5889,
+     1.9285,
+     2.2681,
+     2.9427,
+     3.6203,
+     4.6295,
+     6.307
+    ],
+    [
+     -25.1972,
+     -22.3082,
+     -18.9598,
+     -16.1204,
+     -13.8489,
+     -11.8517,
+     -9.8531,
+     -8.8458,
+     -7.8346,
+     -7.1585,
+     -6.4892,
+     -5.8121,
+     -5.4789,
+     -5.1404,
+     -4.8006,
+     -4.4645,
+     -4.1252,
+     -3.785,
+     -3.446,
+     -3.1078,
+     -2.7689,
+     -2.4317,
+     -2.0928,
+     -1.7533,
+     -1.4146,
+     -1.0759,
+     -0.7366,
+     -0.3991,
+     -0.06,
+     0.278,
+     0.6158,
+     0.9551,
+     1.2947,
+     1.6317,
+     1.9711,
+     2.3098,
+     2.985,
+     3.6603,
+     4.6691,
+     6.3474
+    ],
+    [
+     -18.4944,
+     -13.5521,
+     -11.6338,
+     -9.518,
+     -7.6966,
+     -6.7034,
+     -5.7044,
+     -4.7033,
+     -3.6993,
+     -2.6926,
+     -2.0173,
+     -1.3467,
+     -0.6692,
+     0.008,
+     0.3423,
+     0.6782,
+     1.3556,
+     2.0298,
+     2.3724,
+     3.3859,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     -24.8204,
+     -13.9607,
+     -10.1288,
+     -6.6398,
+     -4.6302,
+     -3.6211,
+     -2.611,
+     -1.598,
+     -1.3464,
+     -1.0912,
+     -0.837,
+     -0.587,
+     -0.3352,
+     -0.08,
+     0.1735,
+     0.4254,
+     0.6782,
+     0.9342,
+     1.188,
+     1.4408,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   ],
+   "initial": [
+    {
+     "rotvec": [
+      -0.00584,
+      0.00082,
+      0.0
+     ],
+     "translation": [
+      1.22542,
+      -0.01891,
+      1.6329
+     ]
+    },
+    {
+     "rotvec": [
+      -0.00383,
+      -0.00557,
+      1e-05
+     ],
+     "translation": [
+      2.26395,
+      0.93403,
+      1.05245
+     ]
+    },
+    {
+     "rotvec": [
+      0.00381,
+      -0.00293,
+      0.0
+     ],
+     "translation": [
+      2.197,
+      -0.92739,
+      1.09246
+     ]
+    },
+    {
+     "rotvec": [
+      -0.00735,
+      -0.02155,
+      -1e-05
+     ],
+     "translation": [
+      -1.24651,
+      -0.30692,
+      0.62251
+     ]
+    },
+    {
+     "rotvec": [
+      -0.01227,
+      0.01641,
+      -0.00147
+     ],
+     "translation": [
+      3.58161,
+      -0.10205,
+      0.03164
+     ]
+    }
+   ]
+  },
+  "firing_split": [
+   "laser_down",
+   "laser_down",
+   "laser_down",
+   "laser_down",
+   "laser_down"
+  ]
+ },
+ "parts": [
+  {
+   "config": "nuplan_merged_l0",
+   "lasers": [
+    0,
+    40
+   ],
+   "lidar": 0
+  },
+  {
+   "config": "nuplan_merged_l1",
+   "lasers": [
+    40,
+    80
+   ],
+   "lidar": 1
+  },
+  {
+   "config": "nuplan_merged_l2",
+   "lasers": [
+    80,
+    120
+   ],
+   "lidar": 2
+  },
+  {
+   "config": "nuplan_merged_l3",
+   "lasers": [
+    120,
+    140
+   ],
+   "lidar": 3
+  },
+  {
+   "config": "nuplan_merged_l4",
+   "lasers": [
+    160,
+    180
+   ],
+   "lidar": 4
+  }
+ ],
+ "channels": [
+  "x",
+  "y",
+  "z",
+  "intensity",
+  "laser"
+ ],
+ "extra": {}
+}

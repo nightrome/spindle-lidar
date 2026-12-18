@@ -12,13 +12,18 @@ A reader is chosen by the section 'reader' of a configuration, and all its param
   per sweep in a folder).
 - intensity_scale: the stored intensity is multiplied by this and rounded to 0 to 255.
 - laser_index: 'stored' (a field of the file), 'turns' (lasers stored one after the other, each a full turn: the number
-  of turns, sweeps.rings_by_turns()), 'elevation_rank' (the rank of the elevation peak in the sweep,
+  of turns, sweeps.rings_by_turns()), 'runs' (lasers stored one after the other, each a part of a turn, in parts of
+  all lasers: the laser of every run by its elevation, laser_of_runs(); with run_shift every part is moved to the
+  origin and the sweep has 'part_shifts'), 'elevation_rank' (the rank of the elevation peak in the sweep,
   sweeps.rings_by_elevation()), or 'firing_order' (files stored firing by firing in the order of the lasers, without
   the lasers that have no return: assign_lasers() with the laser model 'laser_model' of the configuration).
 - repeated_firings: the file stores every firing twice in a row (View-of-Delft). The firing of every point is then
   returned as 'column'.
 - order_rule: 'file' (the exact order of the file) or 'file_up_to_equal_times' (points with the same time may be
-  swapped, and the reference is sorted by time, lidar and row, see apply_order_rule()).
+  swapped, and the reference is sorted by time, lidar and row, see apply_order_rule()), or 'time' (the order of the
+  file carries no information, PhysicalAI-AV: that of its Draco coder, and the points are stored by time and laser).
+- lidar: the lidar of a Waymo frame (format waymo_tfrecord): TOP (the default), or one of the four short-range lidars
+  FRONT, SIDE_LEFT, SIDE_RIGHT and REAR.
 A sweep is a dict with 'name', 'points' <np.float32: N, 5> (x, y, z in the frame of the lidar, intensity 0 to 255,
 laser index), 'extra' (every other field of the file, see below), and where the file has them 'column' (the firing of
 every point in an organized cloud, for the grid of the codec), 'time' (the time of every point, for the order rule) and
@@ -37,6 +42,8 @@ every one of them (channels.py), so no channel is dropped:
 - pose: Waymo's pose of the car at the firing of every point, <np.float32: N, 6> (roll, pitch, yaw, x, y, z).
 - return2: the second return of Waymo, {'mask': <bool: N> the points with a second return, 'xyz': <np.float32: M, 3>}.
   Its fields are return2_intensity (0 to 255, the map of the first return), return2_elongation and return2_nlz.
+- no_return1: 1 for a point that is the second return of a pixel without a first return, else 0 (the short-range lidars
+  of Waymo).
 Cells without a return (x = y = z = 0 in KITScenes, range <= 0 in Waymo) are not points. Their fields hold no
 measurement (reflectivity -1, range -1) and are not kept.
 
@@ -299,26 +306,27 @@ def list_kitscenes(reader: dict) -> List[str]:
     """
     root = root_of(reader)
     tars = glob.glob(os.path.join(root, 'data', '*', '*.tar'))
-    folders = [os.path.dirname(f) for f in glob.glob(os.path.join(root, '*', reader['folders'][0], ''))]
-    return sorted(tars + [os.path.join(f, reader['folders'][0]) for f in folders])
+    folders = [os.path.dirname(f) for name in reader['folders'] for f in glob.glob(os.path.join(root, '*', name, ''))]
+    return sorted(tars + folders)     # A folder is the lidar folder of a log, <log>/lidar_top.
 
 
-def kitscenes_source(sweep: str):
+def kitscenes_source(sweep: str, folder: str = 'lidar_top'):
     """
     The file of a KITScenes sweep: a path, or for a sweep in the tar of its log '<tar>#<member>' (the tar relative to
     the folder of datasets, e.g. 'kitscenes/data/val/<log>.tar#<log>/lidar_top/0000000000.parquet'), read directly from
     the tar: only that member is read (tar_index()). For a log of list_kitscenes() (a tar or a folder), its middle
     sweep.
     :param sweep: The sweep.
+    :param folder: The lidar folder of the log, for the sweep of a tar (a log of list_kitscenes()).
     :return: The path, or the bytes of the member as a file object.
     """
     import io
     if os.path.isdir(sweep):
         return os.path.join(sweep, spread(sorted(f for f in os.listdir(sweep) if f.endswith('.parquet')), 1, 0.5)[0])
     if sweep.endswith('.tar'):
-        members = sorted(m for m in tar_index(sweep, 'lidar_top') if m.endswith('.parquet'))
+        members = sorted(m for m in tar_index(sweep, folder) if m.endswith('.parquet'))
         if not members:
-            raise FileNotFoundError('{} has no lidar_top sweep'.format(sweep))
+            raise FileNotFoundError('{} has no {} sweep'.format(sweep, folder))
         sweep = sweep + '#' + spread(members, 1, 0.5)[0]
     if '#' not in sweep:
         return sweep
@@ -349,9 +357,38 @@ def _laser_index(reader: dict, xyz: np.ndarray, stored: Optional[np.ndarray] = N
         return stored.astype(np.float64) + reader.get('laser_offset', 0)
     if how == 'turns':
         return sweeps.rings_by_turns(xyz).astype(np.float64)
+    if how == 'runs':
+        return laser_of_runs(reader, xyz).astype(np.float64)
     if how == 'elevation_rank':
         return rings_by_elevation(xyz).astype(np.float64)
+    if how == 'none':
+        return np.zeros(len(xyz))                 # A lidar that does not spin (grid source 'points').
     raise ValueError('Unknown laser_index ' + how)
+
+
+def laser_of_runs(reader: dict, xyz: np.ndarray, positions: bool = False):
+    """
+    The laser index of a file stored laser after laser, each laser a part of a turn (laser_index 'runs'): the runs of
+    sweeps.runs_of_lasers(), and the laser of every run by its elevation (sweeps.lasers_of_runs(), with the elevations
+    'run_elevations_deg' of the lasers of one part). With 'run_frame' {'rotvec', 'translation'} (the pose of the lidar
+    in the frame of the points, where the two differ) the elevations are taken in the frame of the lidar.
+    :param reader: The section 'reader' of a configuration.
+    :param xyz: <np.float: N, 3>. The points in the order of the file.
+    :param positions: Whether to return the position of every part too (in the frame of the points).
+    :return: <np.int64: N>. The laser index. With positions also <np.float64: P, 3>, the position of every part.
+    """
+    xyz = xyz.astype(np.float64)
+    rot, trans = np.eye(3), np.zeros(3)
+    if 'run_frame' in reader:
+        from scipy.spatial.transform import Rotation
+        rot = Rotation.from_rotvec(reader['run_frame']['rotvec']).as_matrix()
+        trans = np.asarray(reader['run_frame']['translation'], dtype=np.float64)
+        xyz = (xyz - trans) @ rot
+    run = sweeps.runs_of_lasers(xyz, jump_deg=float(reader.get('run_jump_deg', 20.0)))
+    got = sweeps.lasers_of_runs(xyz, run, np.asarray(reader['run_elevations_deg'], dtype=np.float64), positions)
+    if not positions:
+        return got
+    return got[0], got[1] @ rot.T + trans
 
 
 def _intensity(reader: dict, value: np.ndarray) -> np.ndarray:
@@ -513,7 +550,7 @@ def _read(reader: dict, sweep: str) -> Optional[dict]:
         return out
     if fmt == 'kitscenes_parquet':
         import pyarrow.parquet as pq
-        f = pq.ParquetFile(kitscenes_source(sweep))
+        f = pq.ParquetFile(kitscenes_source(sweep, reader['folders'][0]))
         meta = f.schema_arrow.metadata
         res = float(meta[b'discretization_resolution'])
         width = int(meta[b'pcl_width'])
@@ -539,8 +576,10 @@ def _read(reader: dict, sweep: str) -> Optional[dict]:
         extra = {'time': ticks.astype(np.int64), 'column': column,
                  'sensor_id': t['sensor_id'].to_numpy()[keep].astype(np.int64),
                  'sensor_specific_data': t['sensor_specific_data'].to_numpy()[keep].astype(np.int64)}
-        return {'name': sweep, 'points': pts[keep].astype(np.float32), 'column': column, 'extra': extra,
-                'config': KITSCENES_CONFIGS[by_firing]}
+        out = {'name': sweep, 'points': pts[keep].astype(np.float32), 'column': column, 'extra': extra}
+        if not reader.get('own_config'):
+            out['config'] = KITSCENES_CONFIGS[by_firing]     # own_config: a lidar of its own (not the VLS-128 or OT128).
+        return out
     if fmt == 'pcd' and 'fields' not in reader:
         # MAN TruckScenes (a configuration made by fit uses the generic reader below).
         f = read_pcd_fields(sweep)
@@ -610,7 +649,7 @@ def _read(reader: dict, sweep: str) -> Optional[dict]:
         if '#' not in sweep:
             raise ValueError('{}: give a Waymo sweep as <segment file>#<frame>, e.g. {}#0'.format(sweep, sweep))
         segment, index = sweep.rsplit('#', 1)
-        return read_waymo_top(waymo, segment, int(index), sweep)
+        return read_waymo_top(waymo, segment, int(index), sweep, reader.get('lidar', 'TOP'))
     if fmt == 'once_bin':
         return read_once(reader, sweep)
     if fmt in GENERIC:
@@ -623,29 +662,37 @@ def fit_lidar_poses(xyz: np.ndarray, laser: np.ndarray, spec: dict) -> List[tupl
     The poses of the lidars of a file that does not store them (ZOD: the two VLP-16 side lidars, whose mounting differs
     from car to car). The pose of every lidar is fitted to its points: the rotation and translation for which the
     elevation of every point in the frame of the lidar is the elevation of its laser (from the data sheet). On ZOD the
-    fit is exact (the median error of the elevation is below 1e-6 degrees).
+    fit is exact (the median error of the elevation is below 1e-6 degrees). With 'fit': 'rotation' only the rotation is
+    fitted, and the translation stays that of 'initial': the elevations leave the position of a lidar whose lasers lie
+    near the horizon open (nuPlan's Pandar20P), so it is fitted once with the azimuths (fit_lidars_with_reader.py).
     :param xyz: <np.float: N, 3>. The points in the frame of the file.
     :param laser: <np.int64: N>. The laser index of every point.
-    :param spec: 'lasers_per_lidar', 'first_laser' (the laser index of laser 0 of the first lidar), 'elevations_deg'
-                 (of the lasers of one lidar) and 'initial' (a start pose of every lidar: 'rotvec' and 'translation').
+    :param spec: 'fit' ('elevation' or 'rotation'), 'lasers_per_lidar', 'first_laser' (the laser index of laser 0 of
+                 the first lidar), 'elevations_deg' (of the lasers of one lidar, or a list per lidar for lidars of
+                 several models, nuPlan and nuReasoning) and 'initial' (a start pose of every lidar: 'rotvec' and
+                 'translation').
     :return: [(<3, 3> rotation, <3> translation)] of every lidar.
     """
     from scipy.optimize import least_squares
     from scipy.spatial.transform import Rotation
     num = int(spec['lasers_per_lidar'])
-    elevation = np.radians(np.array(spec['elevations_deg'], dtype=np.float64))
+    elevations = np.radians(np.array(spec['elevations_deg'], dtype=np.float64))
+    rotation_only = spec.get('fit') == 'rotation'
     out = []
     for i, start in enumerate(spec['initial']):
+        elevation = elevations[i] if elevations.ndim == 2 else elevations
         local = laser - int(spec['first_laser']) - i * num
         m = np.flatnonzero((local >= 0) & (local < num))
         m = m[::max(1, len(m) // 5000)]
         p, j = xyz[m].astype(np.float64), local[m]
+        fixed = np.asarray(start['translation'], dtype=np.float64)
 
         def residual(x):
-            q = (p - x[3:]) @ Rotation.from_rotvec(x[:3]).as_matrix()
+            q = (p - (fixed if rotation_only else x[3:])) @ Rotation.from_rotvec(x[:3]).as_matrix()
             return np.arctan2(q[:, 2], np.hypot(q[:, 0], q[:, 1])) - elevation[j]
-        x = least_squares(residual, np.r_[start['rotvec'], start['translation']], loss='soft_l1', f_scale=1e-3).x
-        out.append((Rotation.from_rotvec(x[:3]).as_matrix(), x[3:].copy()))
+        x0 = np.asarray(start['rotvec'], dtype=np.float64) if rotation_only else np.r_[start['rotvec'], fixed]
+        x = least_squares(residual, x0, loss='soft_l1', f_scale=1e-3).x
+        out.append((Rotation.from_rotvec(x[:3]).as_matrix(), fixed.copy() if rotation_only else x[3:].copy()))
     return out
 
 
@@ -681,7 +728,7 @@ def read_pcd_fields(path: str) -> dict:
     return {name: rec[name] for name in fields}
 
 
-def read_waymo_top(waymo, segment: str, index: int, name: str) -> Optional[dict]:
+def read_waymo_top(waymo, segment: str, index: int, name: str, lidar: str = 'TOP') -> Optional[dict]:
     """
     The top lidar of one Waymo frame with every field of its range images: the first return as the points (as
     waymo.sweep_from_top() computes them), and as extra channels its column, elongation and no-label-zone flag and the
@@ -691,13 +738,21 @@ def read_waymo_top(waymo, segment: str, index: int, name: str) -> Optional[dict]
     pose of the car at the firing, roll, pitch, yaw, x, y, z, for the motion compensation of the devkit) is the extra
     channel 'pose'. Not kept: the camera projection of every pixel (from the calibration) and the segmentation labels
     (annotations).
+    The reader option 'lidar' reads one of the four short-range lidars instead (range images of 200 x 600 pixels) with
+    the same fields. Waymo stores no pose of every pixel for them, so their sweeps have no channel 'pose'. They have
+    second returns without a first return (up to 90% of the second returns of a sweep): such a return is a point of the
+    sweep with the flag 'no_return1' (1, and 0 for the other points), not a second return.
     :param waymo: The module waymo.py of this package.
     :param segment: The TFRecord file.
     :param index: The frame.
     :param name: The name of the sweep.
+    :param lidar: The lidar: TOP, or a short-range lidar (FRONT, SIDE_LEFT, SIDE_RIGHT, REAR).
     :return: The sweep, or None if the file has fewer frames.
     """
     from .waymo import matrix_float, proto_fields, tfrecord
+    if lidar not in waymo.LIDARS:
+        raise ValueError('Unknown Waymo lidar {}, use one of {}'.format(lidar, ', '.join(waymo.LIDARS)))
+    number = waymo.LIDARS[lidar]
     frame = tfrecord(segment, index)
     if frame is None:
         return None
@@ -706,7 +761,7 @@ def read_waymo_top(waymo, segment: str, index: int, name: str) -> Optional[dict]
         if num != 5:                                    # Frame.lasers.
             continue
         fields = list(proto_fields(value))
-        if not any(n == 1 and v == waymo.TOP for n, w, v in fields):
+        if not any(n == 1 and v == number for n, w, v in fields):
             continue
         for n2, w2, image in fields:
             if n2 == 3:                                 # Laser.ri_return2.
@@ -717,8 +772,15 @@ def read_waymo_top(waymo, segment: str, index: int, name: str) -> Optional[dict]
                 for n3, w3, blob in proto_fields(image):
                     if n3 == 4:                         # RangeImage.range_image_pose_compressed.
                         pose = matrix_float(bytes(blob))
-    top = waymo.read_top(segment, index)
+    top = waymo.read_top(segment, index, number)
     first = top['range_image']
+    second_only = (second[..., 0] > 0) & ~(first[..., 0] > 0)
+    if number != waymo.TOP:
+        # A short-range lidar has second returns without a first return. Such a return is a point of the sweep (with
+        # the flag no_return1), not a second return.
+        first = np.where(second_only[..., None], second, first)
+        second = np.where(second_only[..., None], np.float32(-1), second)
+        top = dict(top, range_image=first)
     s = waymo.sweep_from_top(top, name)
     rows, cols = np.nonzero(first[..., 0] > 0)
     if len(rows) != len(s['points']):
@@ -735,10 +797,14 @@ def read_waymo_top(waymo, segment: str, index: int, name: str) -> Optional[dict]
     extra['return2_intensity'] = s2['points'][:, 3].astype(np.int64)
     extra['return2_elongation'] = np.round(second[r2, c2, 2] / step).astype(np.int64)
     extra['return2_nlz'] = (second[r2, c2, 3] > 0).astype(np.int64)
-    # The pose of the car at the firing of every pixel (roll, pitch, yaw, x, y, z), as stored (float32).
-    extra['pose'] = pose[rows, cols].astype(np.float32)
+    # The pose of the car at the firing of every pixel (roll, pitch, yaw, x, y, z), as stored (float32). Only the top
+    # lidar has it.
+    if pose is not None:
+        extra['pose'] = pose[rows, cols].astype(np.float32)
+    if number != waymo.TOP:
+        extra['no_return1'] = second_only[rows, cols].astype(np.int64)
     for key, image in (('elongation', first[rows, cols, 2]), ('return2_elongation', second[r2, c2, 2])):
-        if np.abs(extra[key] * step - image).max() > 1e-6:
+        if np.abs(extra[key] * step - image).max(initial=0) > 1e-6:
             raise ValueError('{}: the elongation is not on the 8-bit grid'.format(name))
     return {'name': name, 'points': s['points'], 'column': s['column'], 'extra': extra}
 
@@ -965,7 +1031,7 @@ def apply_order_rule(sweep: dict, config) -> dict:
 # describe.py writes.
 # ---------------------------------------------------------------------------------------------------------------------
 
-GENERIC = ('bin', 'pcd', 'ply', 'las', 'npy', 'npz', 'parquet', 'feather')
+GENERIC = ('bin', 'pcd', 'ply', 'las', 'npy', 'npz', 'parquet', 'feather', 'pandas', 'draco_parquet', 'ncore_zarr')
 
 
 def time_ticks(values: np.ndarray, ticks: float) -> Optional[np.ndarray]:
@@ -1022,8 +1088,17 @@ def list_generic(reader: dict) -> List[str]:
     if reader.get('one_per_folder', False):
         return folders
     ext = reader['extension']
-    return [os.path.join(folder, f) for folder in folders if os.path.isdir(folder)
-            for f in sorted(os.listdir(folder)) if f.endswith(ext)]
+    files = [os.path.join(folder, f) for folder in folders if os.path.isdir(folder)
+             for f in sorted(os.listdir(folder)) if f.endswith(ext)]
+    if reader['format'] == 'draco_parquet':
+        # One sweep per row (PhysicalAI-AV: one spin per row of a clip): '<file>#<row>'.
+        from . import formats
+        return ['{}#{}'.format(f, i) for f in files for i in range(formats.parquet_rows(f))]
+    if reader['format'] == 'ncore_zarr':
+        # One sweep per frame of the archive (NCore: one spin per frame): '<itar>#<frame>'.
+        from . import formats
+        return ['{}#{}'.format(f, name) for f in files for name in formats.ncore_frames(f)]
+    return files
 
 
 def expand(root: str, pattern: str) -> List[str]:
@@ -1048,34 +1123,50 @@ def expand(root: str, pattern: str) -> List[str]:
 
 def generic_file(reader: dict, sweep: str) -> Optional[str]:
     """ The file of a sweep: the sweep, or for a folder its middle file (by name), None if there is none. """
+    if '#' in sweep:
+        return sweep if os.path.exists(sweep.split('#')[0]) else None     # A row of a file with one sweep per row.
     if not os.path.isdir(sweep):
         return sweep if os.path.exists(sweep) else None
     files = sorted(f for f in os.listdir(sweep) if f.endswith(reader['extension']))
     return os.path.join(sweep, spread(files, 1, 0.5)[0]) if files else None
 
 
-def generic_points(reader: dict, sweep: str, fields: Optional[dict] = None) -> tuple:
+def generic_points(reader: dict, sweep: str) -> tuple:
     """
     The points of a file of a generic reader, in the order of the file, before the laser index is recovered.
     :param reader: The section 'reader' of a configuration (see read_generic()).
     :param sweep: A sweep of list_generic().
-    :param fields: The fields of the sweep, if they are in memory (a ROS message): then no file is read, and sweep is
-                   only its name.
     :return: (<np.float64: N, 3 + K> x, y, z and the K fields of reader['keep'] in this order (intensity, laser,
               time, extra fields), {field: column}, the file, <np.int64: N> the index of every point in the file,
               {field: <N> the values of the K fields in their stored type}), or None if the file is missing.
     """
     from . import formats
-    path = sweep
-    if fields is None:
+    if isinstance(sweep, dict):
+        # The fields of a sweep in memory, {field: <N> values} (the 123D adapter, see py123d_codec.generic_fields()).
+        path, fields = '<memory>', sweep
+    else:
         path = generic_file(reader, sweep)
         if path is None:
             return None
-        fields = formats.read_fields(path, reader['format'], reader.get('columns', 0),
-                                     reader.get('dtype', 'float32'))[0]
+        fields, _ = formats.read_fields(path, reader['format'], reader.get('columns', 0),
+                                        reader.get('dtype', 'float32'))
+    rows = None
+    if 'select' in reader:
+        # A file with the points of several lidars (PandaSet: the field d, 0 the Pandar64, 1 the PandarGT): the rows of
+        # this one. The field is implied by the configuration.
+        rows = np.flatnonzero(fields[reader['select']['field']] == reader['select']['value'])
+        fields = {k: v[rows] for k, v in fields.items() if k != reader['select']['field']}
     names = reader['fields']
+    if 'lidar_field' in reader:
+        # A file with the points of several lidars, numbered by a field (nuPlan, nuReasoning: lidar_info): the laser
+        # value is the lidar times lidar_lasers plus the stored laser, so the laser channel holds both fields.
+        fields = dict(fields)
+        lidar = fields.pop(reader['lidar_field']).astype(np.int64)
+        fields[names['laser']] = lidar * int(reader['lidar_lasers']) + fields[names['laser']].astype(np.int64)
     keep = [f for f in [names.get('intensity'), names.get('laser'), names.get('time')] + reader.get('extra_fields', [])
             if f is not None]
+    if reader.get('column_field') and reader['column_field'] not in keep:
+        keep.append(reader['column_field'])
     missing = set(keep + [names[c] for c in 'xyz']) - set(fields)
     if missing:
         raise ValueError('{}: the fields {} are missing'.format(path, sorted(missing)))
@@ -1085,21 +1176,58 @@ def generic_points(reader: dict, sweep: str, fields: Optional[dict] = None) -> t
             path, sorted(unknown)))
     scale = float(reader.get('xyz_scale', 1.0))
     xyz = np.column_stack([fields[names[c]].astype(np.float64) * scale for c in 'xyz'])
+    if 'frame_pose' in reader and path != '<memory>':
+        # Points in another frame (PandaSet: the world): coded in the frame of the lidar (frame_pose()).
+        rot, trans = frame_pose(reader['frame_pose'], path)
+        xyz = (xyz - trans) @ rot
     ok = np.isfinite(xyz).all(axis=1)
     if reader.get('organized_width'):
         ok &= np.any(xyz != 0, axis=1)                 # x = y = z = 0: a cell without a return.
     for f in keep:
-        if fields[f].dtype.kind == 'f':
+        if fields[f].dtype.kind == 'f' and f not in reader.get('nan_fields', []):
             ok &= np.isfinite(fields[f])
     if 'laser_range' in reader:
         lo, hi = reader['laser_range']
         laser = fields[names['laser']]
         ok &= (laser >= lo) & (laser <= hi)
     index = np.flatnonzero(ok)
+    if reader.get('order_rule') == 'time' and path != '<memory>':
+        # The order of the file carries no information (PhysicalAI-AV: the order of the Draco coder, which sorts the
+        # points in space): the points are stored by time, then laser (a decision of the supervisor, Dec. 11, 2026).
+        index = index[np.lexsort((fields[names['laser']][index], fields[names['time']][index]))]
     pts = np.column_stack([xyz[index]] + [fields[f][index].astype(np.float64) for f in keep])
     # The time and the extra fields as stored: float64 cannot hold every int64 (nanoseconds since 1970).
     raw = {f: fields[f][index] for f in keep}
+    if rows is not None:
+        index = rows[index]                            # The rows of the file.
     return pts, {f: 3 + i for i, f in enumerate(keep)}, path, index, raw
+
+
+def frame_pose(spec: dict, path: str) -> tuple:
+    """
+    The pose of the lidar in the frame of the points of a file that are not in the frame of the lidar.
+    - kind 'pandaset': 'file' is a list with the pose of every frame (position x, y, z and heading w, x, y, z), the
+      frame is the number of the file. PandaSet's own lidar poses (lidar/poses.json) are off, so the configurations use
+      the poses of the front camera (camera/front_camera/poses.json) and 'extrinsics': the poses [x, y, z, qw, qx, qy,
+      qz] that lead from it to the lidar (the static calibration of the PandaSet devkit, as 123D does): the camera to
+      the main lidar, and for the PandarGT the main lidar to it.
+    :param spec: The section frame_pose of the reader: 'kind', 'file' (relative to the folder of the file) and
+                 optionally 'extrinsics'.
+    :param path: The file of the sweep.
+    :return: (<3, 3> rotation, <3> translation): a point p of the lidar is rotation @ p + translation in the file.
+    """
+    import json
+    if spec['kind'] != 'pandaset':
+        raise ValueError('Unknown frame pose ' + spec['kind'])
+    with open(os.path.join(os.path.dirname(path), spec['file'])) as f:
+        pose = json.load(f)[int(os.path.basename(path).split('.')[0])]
+    h, p = pose['heading'], pose['position']
+    rot = quaternion_matrix(h['w'], h['x'], h['y'], h['z'])
+    trans = np.array([p['x'], p['y'], p['z']], dtype=np.float64)
+    for x, y, z, qw, qx, qy, qz in spec.get('extrinsics', []):
+        step = quaternion_matrix(qw, qx, qy, qz)
+        rot, trans = rot @ step, rot @ np.array([x, y, z], dtype=np.float64) + trans
+    return rot, trans
 
 
 def generic_firings(reader: dict, pts: np.ndarray, num_lasers: int) -> tuple:
@@ -1123,7 +1251,7 @@ def generic_firings(reader: dict, pts: np.ndarray, num_lasers: int) -> tuple:
     return pts, np.arange(len(pts)), np.repeat(np.arange(len(lens)), lens), lens
 
 
-def read_generic(reader: dict, sweep: str, fields: Optional[dict] = None) -> Optional[dict]:
+def read_generic(reader: dict, sweep: str) -> Optional[dict]:
     """
     Read a sweep with the generic reader. The section 'reader' (written by describe.py):
     - format (a container of formats.py), root, folders, extension, one_per_folder, numbered: see list_generic().
@@ -1139,23 +1267,41 @@ def read_generic(reader: dict, sweep: str, fields: Optional[dict] = None) -> Opt
       the times are on no tick and are rounded to it (the bound of the channel covers this).
     - laser_index, laser_offset, laser_range (the stored laser values of this lidar, first and last), repeated_firings,
       firing_split, firing_jump_deg, laser_model, azimuth_weight: see the module docstring and generic_firings().
+      With a stored laser, firing_split 'laser_up' (or 'laser_down') finds the firings of a file stored firing by
+      firing: a firing starts where the laser index does not rise (fall). With lidar_field it may be a list, the rule
+      of every lidar (None: no firings).
+    - select {'field', 'value'}: the file holds the points of several lidars, this one has the value in the field.
+    - lidar_field, lidar_lasers: the file holds the points of several lidars, numbered by the field lidar_field
+      (nuPlan, nuReasoning: lidar_info). The laser value is the lidar times lidar_lasers plus the stored laser (ring),
+      so the laser channel holds both fields and lidar k has the laser values k lidar_lasers to (k + 1) lidar_lasers - 1.
+    - nan_fields: float fields whose NaN is a value (nuReasoning: the range, which only the top lidar has). They keep
+      their NaN, and a NaN there does not drop the point (channels.FloatCoder with 'nan').
+    - frame_pose {'kind', 'file'}: the points are in another frame (PandaSet: the world), coded in the frame of the lidar
+      (frame_pose()). The sweep has 'frame_pose', which the Spindle file stores.
     - lidar_poses: the poses of the lidars of a file: {'table': ...} (a calibration file, lidar_poses_from_table()) or
       the fit to the points (fit_lidar_poses()).
     - order_rule.
     :param reader: The section 'reader' of a configuration.
     :param sweep: A sweep of list_generic().
-    :param fields: The fields of the sweep, if they are in memory (see generic_points()).
-    :return: The sweep, or None if the file is missing. 'index' is the position in the file of every point.
+    :return: The sweep, or None if the file is missing.
     """
-    got = generic_points(reader, sweep, fields)
+    got = generic_points(reader, sweep)
     if got is None:
         return None
     pts, col, path, index, raw = got
     names = reader['fields']
     xyz = pts[:, :3]
-    out = {'name': path, 'extra': {}, 'index': index}
+    out = {'name': path, 'extra': {}}
+    if 'frame_pose' in reader and path != '<memory>':
+        out['frame_pose'] = frame_pose(reader['frame_pose'], path)
+    if isinstance(sweep, dict):
+        out['index'] = index                           # The rows of the fields that the sweep holds.
     if reader.get('organized_width'):
         out['column'] = index % int(reader['organized_width'])
+        out['extra']['column'] = out['column']
+    elif reader.get('column_field'):
+        # The firing of every point is stored (PhysicalAI-AV: the column of model_element): the extra channel 'column'.
+        out['column'] = raw[reader['column_field']].astype(np.int64)
         out['extra']['column'] = out['column']
     if names.get('intensity') is None:
         intensity = np.zeros(len(pts))
@@ -1186,8 +1332,29 @@ def read_generic(reader: dict, sweep: str, fields: Optional[dict] = None) -> Opt
         for idx in both:
             ring[idx], column[idx] = lab, firing
         out['column'] = column
+    elif how == 'runs' and reader.get('run_shift'):
+        # The parts of a sweep come from different places (CARLA in LEAD: the parts of the frame before are moved by
+        # the motion of the car). Every part is moved to the origin, and the sweep keeps the moves ('part_shifts', which
+        # the 123D adapter stores and adds back).
+        ring, shifts = laser_of_runs(reader, xyz.astype(np.float32), positions=True)
+        shifts = np.round(shifts, 4)
+        xyz = xyz.astype(np.float64) - shifts[ring // len(reader['run_elevations_deg'])]
+        ring = ring.astype(np.float64)
+        out['part_shifts'] = shifts
     else:
         ring = _laser_index(reader, xyz.astype(np.float32), pts[:, col[names['laser']]] if 'laser' in names else None)
+        if reader.get('firing_split') in ('laser_up', 'laser_down'):
+            # Firing by firing: a firing starts where the laser index does not rise (or fall).
+            sign = 1 if reader['firing_split'] == 'laser_up' else -1
+            out['column'] = np.cumsum(np.r_[0, np.diff(ring) * sign <= 0]).astype(np.int64)
+        elif isinstance(reader.get('firing_split'), list):
+            # One rule per lidar of lidar_field (nuReasoning: the lasers of the top lidar do not rise in a firing, those
+            # of the others rise or fall). A firing also starts with every lidar; a lidar without a rule (None) gets one
+            # firing per point, which the grid of its configuration does not use.
+            lidar = (ring // int(reader['lidar_lasers'])).astype(np.int64)
+            sign = np.array([{'laser_up': 1, 'laser_down': -1}.get(s, 0) for s in reader['firing_split']])[lidar]
+            start = (np.diff(ring) * sign[1:] <= 0) | (lidar[1:] != lidar[:-1])
+            out['column'] = np.cumsum(np.r_[0, start]).astype(np.int64)
     out['points'] = np.column_stack([xyz, intensity, ring]).astype(np.float32)
     if names.get('time') is not None:
         step = float(reader.get('time_ticks', 1.0))

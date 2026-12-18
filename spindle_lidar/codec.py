@@ -31,7 +31,9 @@ A payload is:
   pose of every lidar (rotation vector and translation, 6 float32) and the core payload, split with pack().
 - With PARTS (a file with lidars of several models, ZOD: one VLS-128 and two VLP-16): one Spindle payload per model,
   split with pack(). The decoder merges the parts by the order rule (time, part, lidar, row). A file without times,
-  or in another order, sets PART_RUNS and has one more stream: the part and the length of every run of points.
+  or in another order, sets PART_RUNS and has one more stream: the part and the length of every run of points. With
+  POSES (parts that are one lidar each, coded in their own frames: nuPlan, nuReasoning) the last blob holds the poses
+  of the lidars, 6 float32 each.
 - With REPEAT (grid.repeated_firings, View-of-Delft: every firing is stored twice in a row): the core payload codes
   every firing once, and a second blob holds the number of points of every firing, split with pack(). The decoder
   writes every firing twice.
@@ -50,6 +52,7 @@ A payload is:
 import copy
 import io
 import json
+import lzma
 import os
 import struct
 import time
@@ -86,6 +89,10 @@ PARTS = 8
 POSES = 16
 TIME_ORDER = 32               # The order follows from the lossless times (see the module docstring).
 PLAIN = 128                   # The sweep is stored as it is (the last fallback of the encoder, see SpindleCodec.encode()).
+GRID = 64                     # The points on the grid of the bound, in the order of the file: a lidar that does not spin
+                              # (grid source 'points', see SpindleCodec._encode_grid()). In the header of Spindle, not
+                              # that of a core payload (EXACT).
+GRID_SHARE = 0.999            # The cell of GRID: its half diagonal is this share of the bound.
 EXACT = 64                    # The flag of a core payload (the header of coding.py) with the exact bright intensity.
 CORE_CHANNELS = ['x', 'y', 'z', 'intensity', 'laser']
 # The standard tricks of coding.py: every lidar may use all of them (the encoder picks per sweep what helps).
@@ -122,7 +129,8 @@ class LidarConfig:
     - lidars: the number of lidars of this model in one file (Argoverse 2: 2). Their poses are metadata of the file,
         or with lidar_poses = 'payload' (files without them, ZOD) fitted by the reader and stored in the payload.
     - parts: for a file with lidars of several models (ZOD): the configuration of every model and its lasers in the
-      file. Such a configuration has no grid, order, lasers or intensity of its own.
+      file. Such a configuration has no grid, order, lasers or intensity of its own. A part with 'lidar' (an index into
+      the poses that the reader fits, nuPlan and nuReasoning) is one lidar, coded in its own frame.
     - channels: the channels of the file. Anything besides CORE_CHANNELS needs an extra stream.
     - extra: the coder of every extra channel and its bound (see channels.py).
     - fit: what fit.py measured when it made the choices (for information only).
@@ -341,11 +349,18 @@ class SpindleCodec:
         self.last_parts: List[dict] = []
         self._memo = None                         # The core of one lidar while _encode_file() runs (_one_core()).
         self.poses_in_payload = config.get('lidar_poses') == 'payload'
+        self.grid_only = config.get('grid', {}).get('source') == 'points'
+        if self.grid_only:
+            # A lidar that does not spin: no laser layout, every sweep is stored on the grid (_encode_grid()).
+            self.setup, self.exact_from, self.lidar_poses = None, None, lidar_poses
+            return
         if 'parts' in config.data:
             self.lidar_poses = lidar_poses
             self.parts = [(SpindleCodec(config.load_part(p['config']), tol, intensity_rdo=intensity_rdo, blocks=blocks,
                                        threads=self.threads, sectors=sectors), int(p['lasers'][0]), int(p['lasers'][1]))
                           for p in config['parts']]
+            # A part that is one lidar of the file, coded in its frame: the index of its pose (see _encode_parts()).
+            self.part_lidars = [p.get('lidar') for p in config['parts']]
             return
         if config.extra_channels and config['grid'].get('repeated_firings', False):
             raise NotImplementedError('Extra channels of a file with repeated firings are not supported')
@@ -376,6 +391,13 @@ class SpindleCodec:
                       channels.py).
         :return: The payload.
         """
+        if self.grid_only:
+            payload = self._encode_grid(points, extra)
+            problem = self.check(payload, points, extra)
+            if problem is None:
+                return payload
+            self.last_fallback = ['{}: {}'.format(*problem)]
+            return self._encode_plain(points, extra)
         saved = (self.intensity_rdo, self.min_levels, self.tol)
         rdo, floor, tol, tries = saved + (0,)
         base = self._base_levels()
@@ -420,7 +442,7 @@ class SpindleCodec:
         """ The fewest intensity levels of the configuration (of its parts). """
         if self.parts is not None:
             return min(codec._base_levels() for codec, _, _ in self.parts)
-        return int(self.setup.intensity_levels)
+        return MAX_LEVELS if self.grid_only else int(self.setup.intensity_levels)
 
     def check(self, payload: bytes, points: np.ndarray, extra: Optional[Dict[str, object]] = None,
               bound: Optional[float] = None) -> Optional[tuple]:
@@ -437,7 +459,7 @@ class SpindleCodec:
         decoder = SpindleCodec(self.config, bound, self.lidar_poses, threads=self.threads)
         decoded = decoder.decode(payload)
         ref = np.asarray(points)
-        if self.parts is None and self.setup.placeholders:
+        if self.parts is None and not self.grid_only and self.setup.placeholders:
             # A grid with placeholders: the requirements hold for the points without the placeholders.
             ref, decoded = from_grid(np.asarray(points, dtype=np.float32)), from_grid(decoded)
         if len(ref) != len(decoded):
@@ -486,6 +508,48 @@ class SpindleCodec:
         for name, blob in zip(names, blobs[2:]):
             self.last_sizes['extra_' + name] = len(blob)
         return payload
+
+    def _encode_grid(self, points: np.ndarray, extra: Optional[Dict[str, object]] = None) -> bytes:
+        """
+        The sweep of a lidar that does not spin: every point on the grid of the bound (cells whose half diagonal is
+        GRID_SHARE of it) in the order of the file, the differences of its cells to the previous point with lzma; the
+        intensity, the laser index and every extra channel lossless with lzma.
+        :return: The payload with the flag GRID.
+        """
+        points = np.asarray(points, dtype=np.float32)
+        step = GRID_SHARE * 2.0 * self.tol / np.sqrt(3.0)
+        cells = np.round(points[:, :3].astype(np.float64) / step).astype(np.int64)
+        diff = np.diff(cells, axis=0, prepend=np.zeros((1, 3), dtype=np.int64))
+        if len(diff) and np.abs(diff).max() >= 2 ** 31:
+            raise ValueError('{}: a point is too far for the grid'.format(self.config.name))
+        names = self.config.extra_channels
+        blobs = [struct.pack('<d', step) + lzma.compress(np.ascontiguousarray(diff.T.astype(np.int32)).tobytes(),
+                                                          preset=9),
+                 lzma.compress(dump_value(extra_values_of(points[:, 3])), preset=9),
+                 lzma.compress(dump_value(extra_values_of(points[:, 4])), preset=9)]
+        blobs += [lzma.compress(dump_value((extra or {})[name]), preset=9) for name in names]
+        payload = struct.pack('<BB', FORMAT_VERSION, GRID) + pack(blobs)
+        self.last_flags, self.last_parts = [], []
+        self.last_sizes = {'grid': 1, 'range_mask': len(blobs[0]), 'elevation': 0, 'azimuth': 0, 'fallback': 0,
+                           'intensity': len(blobs[1]), 'laser': len(blobs[2]),
+                           'extra': sum(len(b) for b in blobs[3:]), 'spindle_header': 2}
+        for name, blob in zip(names, blobs[3:]):
+            self.last_sizes['extra_' + name] = len(blob)
+        return payload
+
+    def _decode_grid(self, payload: bytes) -> np.ndarray:
+        """ The inverse of _encode_grid(). """
+        _, blobs = unpack(payload[2:])
+        step = struct.unpack('<d', blobs[0][:8])[0]
+        diff = np.frombuffer(lzma.decompress(blobs[0][8:]), dtype=np.int32).reshape(3, -1).T
+        points = np.empty((len(diff), 5), dtype=np.float32)
+        points[:, :3] = np.cumsum(diff.astype(np.int64), axis=0) * step
+        points[:, 3] = load_value(lzma.decompress(blobs[1]))
+        points[:, 4] = load_value(lzma.decompress(blobs[2]))
+        self.last_extra = {name: load_value(lzma.decompress(blob))
+                           for name, blob in zip(self.config.extra_channels, blobs[3:])}
+        self.last_flags, self.last_tol = [], step * np.sqrt(3.0) / 2.0 / GRID_SHARE
+        return points
 
     def _decode_plain(self, payload: bytes) -> np.ndarray:
         """ The inverse of _encode_plain(). """
@@ -804,6 +868,9 @@ class SpindleCodec:
         its own configuration. If every part has a time channel and the file is the merge of its parts by (time,
         part) (the order rule 'file_up_to_equal_times' sorts the reference so, ZOD), the decoder merges them by time.
         Else one more stream holds the part of every run of points in the order of the file.
+        A part with the key 'lidar' (nuPlan, nuReasoning: five lidars of the car in one cloud, without their poses) is
+        one lidar, coded in its own frame: the pose with that index of the poses that the reader fitted. The poses
+        are then stored after the parts (6 float32 each, the flag POSES).
         """
         ring = points[:, 4].astype(np.int64)
         part = np.full(len(points), -1, dtype=np.int64)
@@ -819,10 +886,19 @@ class SpindleCodec:
             runs = packing.encode_ints(np.column_stack([part[start], np.diff(np.r_[start, len(part)])]).ravel())
         payloads = []
         self.last_sizes, self.last_flags, self.last_parts = {}, [], []
+        poses_blob = b''
+        if any(i is not None for i in self.part_lidars):
+            if not self.lidar_poses:
+                raise ValueError('{}: the encoder needs the poses of the lidars'.format(self.config.name))
+            poses_blob = poses_to_bytes(self.lidar_poses)
+            poses = poses_from_bytes(poses_blob)          # The poses the decoder will read.
         for k, (codec, lo, hi) in enumerate(self.parts):
             m = part == k
             sub = points[m].copy()
             sub[:, 4] -= lo
+            if self.part_lidars[k] is not None:
+                rot, trans = poses[self.part_lidars[k]]
+                sub[:, :3] = ((sub[:, :3].astype(np.float64) - trans) @ rot).astype(np.float32)
             sub_extra = {name: np.asarray(extra[name])[m] for name in codec.config.extra_channels}
             if codec.config.get('lidars', 1) > 1 and self.lidar_poses:
                 codec.lidar_poses = self.lidar_poses
@@ -834,8 +910,9 @@ class SpindleCodec:
                                     'sizes': dict(codec.last_sizes), 'flags': list(codec.last_flags)})
             for key, value in codec.last_sizes.items():
                 self.last_sizes[key] = self.last_sizes.get(key, 0) + value
-        flags = PARTS if runs is None else PARTS | PART_RUNS
-        payload = struct.pack('<BB', FORMAT_VERSION, flags) + pack(payloads + ([runs] if runs is not None else []))
+        flags = (PARTS if runs is None else PARTS | PART_RUNS) | (POSES if poses_blob else 0)
+        payload = struct.pack('<BB', FORMAT_VERSION, flags) + pack(payloads + ([runs] if runs is not None else []) +
+                                                                   ([poses_blob] if poses_blob else []))
         self.last_sizes['parts'] = len(payload) - sum(len(p) for p in payloads)
         return payload
 
@@ -848,12 +925,15 @@ class SpindleCodec:
         version, flags = struct.unpack('<BB', payload[:2])
         if version not in READABLE_VERSIONS:
             raise ValueError('Spindle format {} is not supported'.format(version))
-        if (flags & ~(PART_RUNS | EXTRA | REPEAT | PARTS | POSES | TIME_ORDER | PLAIN) or (flags & PLAIN and flags != PLAIN)
+        if (flags & ~(PART_RUNS | EXTRA | REPEAT | PARTS | POSES | TIME_ORDER | PLAIN | GRID)
+                or (flags & PLAIN and flags != PLAIN) or (flags & GRID and flags != GRID)
                 or (flags & PART_RUNS and not flags & PARTS)):
             raise ValueError('Spindle flags {} are not part of the format'.format(flags))
         self.last_extra = {}
         if flags & PLAIN:
             return self._decode_plain(payload)
+        if flags & GRID:
+            return self._decode_grid(payload)
         if flags & PARTS:
             return self._decode_parts(payload)
         if flags & TIME_ORDER:
@@ -894,14 +974,19 @@ class SpindleCodec:
         """ The inverse of _encode_parts(): every part, merged by its runs or by (time, part, position in the part). """
         _, blobs = unpack(payload[2:])
         runs = blobs[len(self.parts)] if payload[1] & PART_RUNS else None
+        poses = poses_from_bytes(blobs[-1]) if payload[1] & POSES else None
         blobs = blobs[:len(self.parts)]
         points, extras = [], []
         self.last_flags = []
         # The parts side by side (each on the same threads).
         decoded = self.threads.together([lambda c=codec, b=blob: c.decode(b) for (codec, _, _), blob in
                                          zip(self.parts, blobs)])
-        for (codec, lo, _), p in zip(self.parts, decoded):
+        for k, ((codec, lo, _), p) in enumerate(zip(self.parts, decoded)):
             p[:, 4] += lo
+            if poses is not None and self.part_lidars[k] is not None:
+                # A lidar coded in its frame: back to the frame of the file, in float64, rounded to float32 once.
+                rot, trans = poses[self.part_lidars[k]]
+                p[:, :3] = p[:, :3].astype(np.float64) @ rot.T + trans
             points.append(np.ascontiguousarray(p, dtype=np.float32))
             extras.append(codec.last_extra)
             self.last_flags += codec.last_flags
@@ -2054,6 +2139,17 @@ def dump_value(value) -> bytes:
     buffer = io.BytesIO()
     np.save(buffer, np.asarray(value), allow_pickle=False)
     return b'A' + buffer.getvalue()
+
+
+def extra_values_of(values: np.ndarray) -> np.ndarray:
+    """ Values as the smallest integer type that holds them if they are integers, else as they are (lossless). """
+    v = np.asarray(values)
+    if len(v) and np.all(np.isfinite(v)) and np.all(v == np.round(v)):
+        lo, hi = v.min(), v.max()
+        for t in (np.uint8, np.int16, np.int32):
+            if np.iinfo(t).min <= lo and hi <= np.iinfo(t).max:
+                return v.astype(t)
+    return v
 
 
 def load_value(blob: bytes):

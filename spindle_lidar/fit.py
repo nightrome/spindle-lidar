@@ -12,13 +12,17 @@ describe.py writes the sections 'name', 'lidar', 'reader' (how to read the files
 - table_sweeps: the number of sweeps the tables are fitted on. It is 3, or 6 for a fleet of cars with a calibration
   per log (Argoverse 2).
 - vertical_offset: whether every laser gets a height above the origin (lasers that do not share one origin). 'auto':
-  if it makes the robust spread of the elevation of the lasers at least 20% smaller on the table sweeps.
+  if it makes the robust spread of the elevation of the lasers at least 20% smaller on the table sweeps. Never with
+  placeholders (raw nuScenes): they are the sensor position, which every laser shares.
 - rank_rows: if the laser index is the rank of the elevation peak in a sweep (TruckScenes), the number of rows.
 - layout: 'auto' (the order of the file is chosen by the fewest bits) or 'rows' (the file is stored laser by laser,
   in the order of the laser index, e.g. the range image of Waymo).
 - lasers, laser_model_sweeps: for the reader option laser_index = 'firing_order' (View-of-Delft, ONCE), the number of
   lasers and the number of sweeps (offset 0.25) its laser model is fitted on (readers.fit_firing_order_model()).
 - lasers_per_lidar: several lidars of one model in a file (Argoverse 2, ZOD's VLP-16).
+- laser_count: the number of lasers, where it is known and the table sweeps miss many of them (the 200 rows of the
+  range image of Waymo's short-range lidars, whose top and bottom rows rarely see anything). Every laser from 0 to
+  laser_count - 1 then gets a table (fill_missing_lasers()).
 - firing_pattern: for a file with placeholders (grid source 'placeholders', raw nuScenes), the laser indices of a
   firing in the order of the file. The grid, the order and the sensor position then come from the file.
 
@@ -245,8 +249,54 @@ def without_placeholders(sweeps: list) -> list:
     return [dict(s, points=s['points'][np.linalg.norm(s['points'][:, :3], axis=1) >= 1.0]) for s in sweeps]
 
 
+def fill_missing_lasers(fit: dict, laser_count: int = 0) -> list:
+    """
+    Adds the lasers that the table sweeps do not show (a laser that sees only the truck it is mounted on has no point in
+    some sweeps), so that a later sweep with them is not stored as it is. Only if the elevation follows the laser index
+    (Ouster, Hesai; a rank correlation of at least 0.9, as the elevations of a lidar whose pose is fitted to the points
+    are noisy): a missing laser gets the elevation and the offset interpolated between its neighbours. The lasers
+    run from the lowest seen to the highest seen, or from 0 to the usual count of lasers (32, 64, 128) if the
+    highest seen is close below it.
+    :param fit: {laser index: (elevation, vertical offset, spread)}, changed in place.
+    :param laser_count: The number of lasers if it is known (the fit option laser_count), else 0. The lasers then run
+                        from 0 to laser_count - 1, however many of them the table sweeps miss.
+    :return: The laser indices that were added.
+    """
+    seen = np.array(sorted(fit), dtype=np.int64)
+    if len(seen) < 8:
+        return []
+    elev = np.array([fit[r][0] for r in seen])
+    step = np.diff(elev)
+    # With a known number of lasers every laser needs a table (a laser without one makes a sweep fall back), so the
+    # elevation need not follow the laser index then.
+    if not laser_count and abs(np.corrcoef(rankdata(seen), rankdata(elev))[0, 1]) < 0.9:
+        return []
+    top = int(seen.max()) + 1
+    for count in (32, 64, 128):
+        if 0.9 * count <= top <= count:
+            top = count
+    full = np.arange(0 if top in (32, 64, 128) else int(seen.min()), top)
+    if laser_count:
+        full = np.arange(laser_count)
+    missing = np.setdiff1d(full, seen)
+    if len(missing) == 0 or (len(missing) > 0.25 * len(full) and not laser_count):
+        return []
+    offset = np.array([fit[r][1] for r in seen])
+    # Beyond the lasers seen, the elevation goes on with the median step between neighbouring lasers.
+    per_index = float(np.median(step / np.diff(seen)))
+    for r in missing:
+        if r < seen[0]:
+            e = elev[0] + (r - seen[0]) * per_index
+        elif r > seen[-1]:
+            e = elev[-1] + (r - seen[-1]) * per_index
+        else:
+            e = float(np.interp(r, seen, elev))
+        fit[int(r)] = (float(e), float(np.interp(r, seen, offset)), 0.0)
+    return [int(r) for r in missing]
+
+
 def fit_tables(dataset: str, sweeps: list, use_offset: bool, rank_rows: int = 0,
-               firing_pattern: list = None, sort_azimuth: Optional[bool] = None) -> tuple:
+               firing_pattern: list = None, sort_azimuth: Optional[bool] = None, laser_count: int = 0) -> tuple:
     """
     Fit the tables of a dataset on a few sweeps, see SensorSetup.
     :param dataset: The name of the dataset.
@@ -260,10 +310,16 @@ def fit_tables(dataset: str, sweeps: list, use_offset: bool, rank_rows: int = 0,
                            The rows are then the lasers in this order (the decoder writes the grid cell by cell), the
                            grid and the order come from the file, and the sensor position from the placeholders.
     :param sort_azimuth: Whether the firings follow the turn instead of the file. None: by the rule below.
+    :param laser_count: The number of lasers if it is known (the fit option laser_count), see fill_missing_lasers().
     :return: (the setup, a dict with what was chosen and why).
     """
     info = {}
     placeholders = firing_pattern is not None
+    if placeholders:
+        # The placeholders of a firing are one point, the sensor position, which every laser shares. With a height per
+        # laser the encoder would see them as returns at that height, and the decoded grid would lose them: every
+        # sweep would be stored as it is.
+        use_offset = False
     fit_sweeps = without_placeholders(sweeps) if placeholders else sweeps
     fit = elevation_fit(fit_sweeps, use_offset)
     if use_offset:
@@ -272,6 +328,10 @@ def fit_tables(dataset: str, sweeps: list, use_offset: bool, rank_rows: int = 0,
                                         'with offset': float(np.median([v[2] for v in fit.values()]))}
     else:
         info['elevation_spread_deg'] = {'without offset': float(np.median([v[2] for v in fit.values()]))}
+    if not placeholders and not rank_rows:
+        added = fill_missing_lasers(fit, laser_count)
+        if added:
+            info['lasers_not_in_table_sweeps'] = added
     rings = np.array(sorted(fit, key=lambda r: fit[r][0]), dtype=np.int64)
     if placeholders:
         rings = np.array(firing_pattern, dtype=np.int64)
@@ -559,21 +619,27 @@ def fit(seed: dict) -> spindle.LidarConfig:
     sweeps, names = table_sweeps(seed)
     pattern = options.get('firing_pattern') if seed['grid']['source'] == 'placeholders' else None
     auto = None
-    if options.get('vertical_offset') == 'auto':
+    if pattern is not None and options.get('vertical_offset'):
+        # A grid with placeholders: the lasers share the sensor position, no height per laser (see fit_tables()).
+        options = dict(options, vertical_offset=False)
+        auto = {'rule': 'none with placeholders: they are the sensor position, which every laser shares'}
+    elif options.get('vertical_offset') == 'auto':
         # A height per laser if it makes the robust spread of the elevation at least 20% smaller.
         fit_sweeps = without_placeholders(sweeps) if pattern is not None else sweeps
         without = float(np.median([v[2] for v in elevation_fit(fit_sweeps, False).values()]))
         with_offset = float(np.median([v[2] for v in elevation_fit(fit_sweeps, True).values()]))
         options = dict(options, vertical_offset=bool(with_offset < 0.8 * without))
         auto = {'without offset': without, 'with offset': with_offset, 'rule': 'offsets if 20% smaller'}
+    laser_count = int(options.get('laser_count', 0))
     setup, info = fit_tables(seed['name'], sweeps, bool(options.get('vertical_offset', False)),
-                                      int(options.get('rank_rows', 0)), pattern)
+                                      int(options.get('rank_rows', 0)), pattern, laser_count=laser_count)
     if info.get('sort_azimuth'):
         # The firings follow the turn (more than 1% of the steps go against it) only if that makes the table sweeps
         # smaller at 4 cm. Else the firings follow the file, and the steps back cost a little geometry instead
         # (on KITTI, following the turn costs more in the order exceptions).
         other, other_info = fit_tables(seed['name'], sweeps, bool(options.get('vertical_offset', False)),
-                                                int(options.get('rank_rows', 0)), pattern, sort_azimuth=False)
+                                                int(options.get('rank_rows', 0)), pattern, sort_azimuth=False,
+                                                laser_count=laser_count)
         sizes = {'on': table_bytes(setup, seed, sweeps), 'off': table_bytes(other, seed, sweeps)}
         if sizes['off'] <= sizes['on']:
             setup, info = other, other_info
@@ -640,23 +706,28 @@ def decodes(config: spindle.LidarConfig, sweeps: list, tol: float = 0.04) -> boo
     return True
 
 
-def setup(inputs: list, name: str, out_dir: str = '.', dataset: str = '') -> list:
+def setup(inputs: list, name: str, out_dir: str = '.', dataset: str = '', one_lidar: bool = False,
+          options: dict = None) -> list:
     """
     Inspect the files of a new lidar, fit its tables and write its configuration(s).
     :param inputs: Folders, files or glob patterns of the sweeps.
     :param name: The name of the configuration.
     :param out_dir: The folder to write it to.
     :param dataset: The name of the dataset (for information).
+    :param one_lidar: The files hold one lidar, see describe.inspect().
+    :param options: Fit options to add to those of describe.inspect() (e.g. laser_count).
     :return: The paths written.
     """
     from . import api, describe
     api.check_name(name)             # Before the fit: the name goes into every file that the configuration codes.
-    found = describe.inspect(inputs, name)
+    found = describe.inspect(inputs, name, one_lidar)
     written = []
     os.makedirs(out_dir, exist_ok=True)
     for seed in found['seeds']:
         if dataset:
             seed['datasets'] = [dataset]
+        if options:
+            seed.setdefault('fit', {})['options'] = dict(seed['fit'].get('options', {}), **options)
         path = os.path.join(out_dir, seed['name'] + '.json')
         fit(seed).save(path)
         written.append(path)

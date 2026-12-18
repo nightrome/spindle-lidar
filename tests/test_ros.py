@@ -9,13 +9,13 @@ import os
 import sys
 import tempfile
 import types
+import warnings
 
 import numpy as np
 import pytest
-import zstandard
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from spindle_lidar import api, fit, pointcloud2  # noqa: E402
+from spindle_lidar import api, fit, packing, pointcloud2  # noqa: E402
 from synthetic import kitti_like_sweep  # noqa: E402
 
 BOUND = 0.02
@@ -308,11 +308,57 @@ def test_nuscenes_placeholders(tmp_path):
         fields=[types.SimpleNamespace(name=n, offset=o, datatype=d, count=1) for n, o, d in fields],
         point_step=record.itemsize, row_step=original.nbytes, width=len(original), height=1, is_bigendian=False,
         data=original.tobytes(), is_dense=True)
-    blob, data = round_trip(message, config)
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*stored as it is')      # Not the plain fallback.
+        blob, data = round_trip(message, config)
     decoded = np.frombuffer(data, record)
     error = np.sqrt(sum((decoded[n].astype(np.float64) - original[n]) ** 2 for n in 'xyz'))
     assert error.max() <= BOUND
     np.testing.assert_array_equal(decoded['ring'], original['ring'])
-    dropped = np.frombuffer(zstandard.ZstdDecompressor().decompress(pointcloud2.unpack(blob)[1]['dropped']), '<u4')
+    dropped = np.frombuffer(packing.zstd_decompress(pointcloud2.unpack(blob)[1]['dropped']), '<u4')
     assert len(dropped) > 0
     assert decoded[dropped].tobytes() == original[dropped].tobytes()       # The placeholders, byte for byte.
+
+
+def placeholder_grid(seed: int, heights: np.ndarray) -> np.ndarray:
+    """ A raw nuScenes-like grid: 32 points per firing, every laser once, a missing return at the sensor position. The
+    lasers have different heights, so that a fit could give every laser a vertical offset. """
+    rng = np.random.default_rng(seed)
+    num_firings, lasers = 1000, len(heights)
+    elevation = np.radians(np.linspace(-30, 10, lasers))
+    azimuth = np.linspace(np.pi, -np.pi, num_firings, endpoint=False)[:, None] + rng.normal(0, 1e-4, (1, lasers))
+    rng_ = rng.uniform(3, 40, (num_firings, lasers))
+    out = np.zeros(num_firings * lasers, [('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('intensity', '<f4'),
+                                          ('ring', '<u2')])
+    out['x'] = (rng_ * np.cos(elevation) * np.cos(azimuth)).ravel()
+    out['y'] = (rng_ * np.cos(elevation) * np.sin(azimuth)).ravel()
+    out['z'] = (rng_ * np.sin(elevation) + heights).ravel()
+    out['intensity'] = rng.integers(0, 100, len(out))
+    out['ring'] = np.tile(np.arange(lasers), num_firings)
+    missing = rng.random(len(out)) < 0.1
+    for name in ['x', 'y', 'z', 'intensity']:
+        out[name][missing] = 0          # nuScenes: the sensor position, which every laser of the firing shares.
+    return out
+
+
+def test_fit_placeholders_without_offsets(tmp_path):
+    """ A grid with placeholders gets no height per laser, even if asked: the placeholders are the sensor position of
+    their firing, and with a height per laser the decoded grid would lose them (every sweep stored as it is). """
+    heights = np.linspace(-0.2, 0.2, 32)
+    sweeps = tmp_path / 'grid'
+    sweeps.mkdir()
+    for seed in range(4):
+        np.save(str(sweeps / '{:06d}.npy'.format(seed)), placeholder_grid(seed, heights))
+    fit.setup([str(sweeps)], 'grid', str(tmp_path), options={'vertical_offset': True})
+    config = api.load_config(str(tmp_path / 'grid.json'))
+    assert config['grid']['source'] == 'placeholders'
+    assert not any(config['lasers']['vertical_offset'])
+    original = placeholder_grid(9, heights)
+    raw = np.stack([original[n].astype(np.float32) for n in ['x', 'y', 'z', 'intensity', 'ring']], axis=1)
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*stored as it is')
+        data = api.encode(config, {'points': raw}, BOUND)
+    decoded = api.decode(data, config)['points']
+    kept = np.any(raw[:, :3] != 0, axis=1)
+    assert len(decoded) == kept.sum()
+    assert len(data) < raw.nbytes / 5

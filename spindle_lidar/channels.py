@@ -1230,22 +1230,62 @@ class IntCoder:
 class FloatCoder:
     """
     A measurement: on the grid 'step' of the file (lossless up to float32, or float64 with 'dtype': 'float64'), or
-    within 'bound' (step 2 bound).
+    within 'bound' (step 2 bound). With 'nan': true a value may be NaN (nuReasoning: the range, which only the top lidar
+    has): a flag per point says which values are NaN, and they are coded as 0 in the stream of the values. With
+    'predict': 'range' the value is coded as its difference to the distance of the decoded point from the origin (the
+    range of a lidar coded in its own frame, nuReasoning's top lidar).
     """
 
     def __init__(self, spec: dict):
         self.step = float(spec['step']) if 'step' in spec else 2.0 * float(spec['bound'])
         self.dtype = np.dtype(spec.get('dtype', 'float32'))
+        self.nan = bool(spec.get('nan', False))
+        self.predict = spec.get('predict')
+        if self.predict not in (None, 'range'):
+            raise ValueError('Unknown prediction of a float channel: {}'.format(self.predict))
+
+    def _base(self, cx: Context) -> np.ndarray:
+        """ The prediction of every value on the grid: the distance of the decoded point from the origin, or 0. """
+        if self.predict is None:
+            return np.zeros(len(cx.laser), dtype=np.int64)
+        p = np.asarray(cx.points[:, :3], dtype=np.float64)
+        return np.round(np.sqrt(p[:, 0] * p[:, 0] + p[:, 1] * p[:, 1] + p[:, 2] * p[:, 2]) / self.step).astype(np.int64)
 
     def encode(self, values: np.ndarray, cx: Context) -> bytes:
-        q = np.round(np.asarray(values, dtype=np.float64) / self.step).astype(np.int64)
+        v = np.asarray(values, dtype=np.float64)
+        if self.nan:
+            missing = np.isnan(v)
+            v = np.where(missing, 0.0, v)
+        q = np.round(v / self.step).astype(np.int64)
+        if self.predict is not None:
+            q = q - self._base(cx)
+            if self.nan:
+                q[missing] = 0
+        if self.nan:
+            return pack([encode_q(missing.astype(np.int64), cx, (ORDER, LASER, ZERO), site='nan'),
+                         encode_q(q, cx, (ORDER, LASER, ZERO))])
         return encode_q(q, cx, (ORDER, LASER, ZERO))
 
     def decode(self, blob: bytes, cx: Context) -> np.ndarray:
-        return (decode_q(blob, cx) * self.step).astype(self.dtype)
+        if not self.nan and self.predict is None:
+            return (decode_q(blob, cx) * self.step).astype(self.dtype)
+        flags, values = unpack(blob)[1] if self.nan else (None, blob)
+        q = decode_q(values, cx)
+        if self.predict is not None:
+            q = q + self._base(cx)
+        out = (q * self.step).astype(self.dtype)
+        if self.nan:
+            out[decode_q(flags, cx) != 0] = np.nan
+        return out
 
     def error(self, a: np.ndarray, b: np.ndarray) -> float:
-        return float(np.abs(np.asarray(a, np.float64) - np.asarray(b, np.float64)).max()) if len(a) else 0.0
+        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+        if self.nan:
+            # The same NaN, and the other values within the bound.
+            if not np.array_equal(np.isnan(a), np.isnan(b)):
+                return float('inf')
+            a, b = a[~np.isnan(a)], b[~np.isnan(b)]
+        return float(np.abs(a - b).max()) if len(a) else 0.0
 
 
 class TimeCoder:

@@ -36,7 +36,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 from . import scan
 from . import kernels_decode as kernels
 from .scan import (LEARNING_SHIFT, MARGIN, MASK_CONTEXTS, RADIAL_SHARE, RANGE_CONTEXTS, MIN_RHO, bit_length, build_grid,
-                   fit_direction_model, fit_motion, model_from_bytes, model_to_bytes, spearman)
+                   check_grid, fit_direction_model, fit_motion, model_from_bytes, model_to_bytes, spearman)
 from .packing import pack
 from .entropy import INT_SIZE, PROB_INIT, dec_bit, dec_int, enc_bit, enc_finish, enc_init, enc_int
 from .packing import encode_ints
@@ -495,6 +495,7 @@ class StreamCoder(scan.ScanCoder):
         else:
             firing, num_firings = build_grid(xyz_in, rows, column, setup.grid_divisor, setup.sort_azimuth,
                                              setup.order_key if setup.order_mode == 'sequence' else None)
+            check_grid(num_firings, num_lasers, len(points))
         self.last_firing, self.last_rows = firing, rows
         cell = firing * num_lasers + rows
         present = np.zeros(num_firings * num_lasers, dtype=bool)

@@ -27,7 +27,9 @@ Given a folder (or a list of folders, files or glob patterns), inspect() finds, 
    laser values are other lidars (ZOD's VLP-16), split where the median azimuth of the lasers jumps by more than 90
    degrees. Their poses come from a calibration table next to the files (Argoverse 2) or are fitted to the points
    (the elevation of every laser and the pose of the lidar, then per sweep by the reader). Not stored: every firing
-   stored twice ('repeated_firings'), lasers stored one after the other as full turns ('turns'), firings stored laser
+   stored twice ('repeated_firings'), lasers stored one after the other as full turns ('turns'), lasers stored one
+   after the other as parts of a turn, in parts of all lasers ('runs', CARLA: the lasers from their elevation in the
+   frame of the lidar, whose pose is fitted to the runs, see laser_runs()), firings stored laser
    after laser with a jump of the elevation between firings ('firing_order', the laser model is fitted by
    fit.py), or else the rank of the elevation peak ('elevation_rank', rows: the next power of two above the
    most peaks of a sample).
@@ -486,17 +488,25 @@ def laser_groups(xyz: np.ndarray, laser: np.ndarray) -> List[dict]:
     az = np.degrees(np.arctan2(xyz[:, 1], xyz[:, 0]))
     rho = np.hypot(xyz[:, 0], xyz[:, 1])
     in_frame = np.zeros(len(ids), dtype=bool)
+    known = np.zeros(len(ids), dtype=bool)
     for k, i in enumerate(ids):
         # z = h + rho tan(E) on the points beyond 3 m (not the car): a laser of the lidar of the frame has a small
         # height and one elevation.
         m = (laser == i) & (rho > 3)
         if m.sum() < 30:
             continue
+        known[k] = True
         h = np.linalg.lstsq(np.column_stack([np.ones(m.sum()), rho[m]]), xyz[m, 2], rcond=None)[0][0]
         in_frame[k] = abs(h) < 1.0 and robust_spread(np.degrees(np.arctan2(xyz[m, 2] - h, rho[m]))) < 1.0
         # A laser that only sees flat ground draws a circle, where any height fits: one elevation seen from the
         # origin itself is enough.
         in_frame[k] |= robust_spread(np.degrees(np.arctan2(xyz[m, 2], rho[m]))) < 1.0
+    # A laser with too few points to judge (the lowest lasers of a lidar on a truck see only the truck) belongs with
+    # its nearest judged neighbour, not to another lidar.
+    if known.any() and not known.all():
+        near = np.flatnonzero(known)
+        pick = near[np.abs(np.arange(len(ids))[:, None] - near[None, :]).argmin(axis=1)]
+        in_frame = in_frame[pick]
     # Runs of fewer than 8 values join their neighbours (a few lasers that happen to fit).
     changed = True
     while changed and len(ids) > 8:
@@ -558,9 +568,105 @@ def fit_pose_and_elevations(xyz: np.ndarray, laser: np.ndarray, num: int) -> tup
     q = p @ rot.as_matrix()
     start = np.array([np.median(np.arctan2(q[j == k, 2], np.hypot(q[j == k, 0], q[j == k, 1]))) if np.any(j == k)
                       else 0.0 for k in range(num)])
-    x = least_squares(residual, np.r_[rot.as_rotvec(), np.zeros(3), start], loss='soft_l1', f_scale=1e-3).x
+    # Every residual depends on the pose and the elevation of its own laser only: with this pattern the Jacobian takes
+    # a few calls of residual() instead of one per laser (minutes instead of most of an hour for a 128-laser lidar).
+    from scipy.sparse import lil_matrix
+    sparsity = lil_matrix((len(p), 6 + num), dtype=np.int8)
+    sparsity[:, :6] = 1
+    sparsity[np.arange(len(p)), 6 + j] = 1
+    x = least_squares(residual, np.r_[rot.as_rotvec(), np.zeros(3), start], loss='soft_l1', f_scale=1e-3,
+                      jac_sparsity=sparsity).x
     err = float(np.degrees(np.median(np.abs(residual(x)))))
     return x[:3], x[3:6], np.degrees(x[6:]), err
+
+
+def laser_runs(sweeps: List[np.ndarray]) -> Optional[tuple]:
+    """
+    Whether the files store the lasers one after the other, each a part of a turn, in parts of all lasers from the top
+    down (CARLA's ray-cast lidar, laser_index 'runs'), and the values of the reader for it. The runs of
+    sweeps.runs_of_lasers() must be many (at least 16 per sweep), cover less than 90% of a turn each, and have one
+    elevation each: the pose of the lidar is fitted to the runs of the first part of every sweep (the median of the
+    sweeps), and the median error of the elevation must be below 0.1 degrees. A part ends where the elevation of the
+    next run rises by more than a quarter of the elevations of the runs. The lasers of a part are as many as the most
+    runs of a part (runs of one elevation count once), their elevations the medians of the parts with that many runs.
+    Where a part is 5 cm or more from the lidar (sweeps.part_position()), the reader moves every part to the lidar.
+    :param sweeps: The points of a few files (<N, C>, x, y, z first), in the order of the files.
+    :return: ({the values of the reader}, {fit options}, a note), or None.
+    """
+    from scipy.spatial.transform import Rotation
+    from .sweeps import lasers_of_runs, runs_of_lasers
+    found, covers = [], []
+    for pts in sweeps:
+        xyz = pts[:, :3].astype(np.float64)
+        run = runs_of_lasers(xyz)
+        count = int(run.max()) + 1
+        if count < 16:
+            return None
+        az = np.unwrap(np.arctan2(xyz[:, 1], xyz[:, 0]))
+        first, last = np.searchsorted(run, np.arange(count)), np.searchsorted(run, np.arange(count), side='right') - 1
+        cover = np.abs(az[last] - az[first]) / (2 * np.pi)
+        if np.median(cover) >= 0.9:
+            return None
+        found.append((xyz, run, count))
+        covers.append(float(np.median(cover)))
+
+    def parts(el: np.ndarray) -> np.ndarray:
+        """ The part of every run, from the median elevations of the runs. """
+        return np.r_[0, np.cumsum(np.diff(el) > 0.25 * (el.max() - el.min()))]
+
+    def medians(xyz: np.ndarray, run: np.ndarray, count: int) -> np.ndarray:
+        """ The median elevation of every run in degrees. """
+        el = elevation_deg(xyz)
+        return np.array([np.median(el[run == r]) for r in range(count)])
+    poses, errors = [], []
+    for xyz, run, count in found:
+        part = parts(medians(xyz, run, count))
+        m = part[run] == 0
+        if int(part.max()) == 0 or len(np.unique(run[m])) < 8:
+            return None
+        rotvec, trans, _, err = fit_pose_and_elevations(xyz[m], run[m], int(run[m].max()) + 1)
+        poses.append(np.r_[rotvec, trans])
+        errors.append(err)
+    if np.median(errors) >= 0.1:
+        return None
+    pose = np.median(poses, axis=0)
+    rot = Rotation.from_rotvec(pose[:3]).as_matrix()
+    levels, most = [], 0
+    for xyz, _, _ in found:
+        # The runs again in the frame of the lidar, where they are cleaner.
+        local = (xyz - pose[3:]) @ rot
+        run = runs_of_lasers(local)
+        el = medians(local, run, int(run.max()) + 1)
+        part = parts(el)
+        for p in range(int(part.max()) + 1):
+            v = el[part == p]
+            # Runs of one laser (split where it saw nothing for a quarter turn) count once.
+            step = np.median(np.abs(np.diff(v))) if len(v) > 1 else 0.0
+            levels.append(v[np.r_[True, np.abs(np.diff(v)) >= step / 3]])
+        most = max(most, int(part.max()) + 1)
+    lasers = max(len(v) for v in levels)
+    full = [v for v in levels if len(v) == lasers]
+    elevations = np.median(full, axis=0)
+    values = {'laser_index': 'runs', 'run_elevations_deg': [round(float(x), 4) for x in elevations]}
+    moved = float(np.linalg.norm(pose[3:])) >= 0.05 or float(np.linalg.norm(pose[:3])) >= np.radians(0.1)
+    if moved:
+        values['run_frame'] = {'rotvec': [round(float(x), 6) for x in pose[:3]],
+                               'translation': [round(float(x), 4) for x in pose[3:]]}
+    # Parts that come from different places (CARLA in LEAD: the parts of the frame before, moved by the motion of the
+    # car) are moved to the origin by the reader (run_shift), if a part is 5 cm or more off in one of the sweeps.
+    shift = 0.0
+    for xyz, _, _ in found:
+        local = (xyz - pose[3:]) @ rot
+        _, places = lasers_of_runs(local, runs_of_lasers(local), elevations, positions=True)
+        shift = max(shift, float(np.max(np.linalg.norm(places, axis=1))) if len(places) else 0.0)
+    if shift >= 0.05:
+        values['run_shift'] = True
+    note = ('stored laser after laser, each a part of a turn ({} lasers in parts of {} runs, up to {} parts, median '
+            'cover {:.0%} of a turn, elevation error {:.3f} deg{}{}): lasers from the runs and their elevation'.format(
+                lasers * most, lasers, most, np.median(covers), np.median(errors),
+                ', the lidar at {} in the frame of the file'.format(np.round(pose[3:], 3).tolist()) if moved else '',
+                ', parts up to {:.2f} m apart, each moved to the lidar'.format(shift) if shift >= 0.05 else ''))
+    return values, {'laser_count': lasers * most}, note
 
 
 def recover_lasers(sweeps: List[np.ndarray]) -> tuple:
@@ -618,6 +724,9 @@ def recover_lasers(sweeps: List[np.ndarray]) -> tuple:
                      'azimuth_weight': 0.1}, {'lasers': num, 'laser_model_sweeps': 20},
                     'stored firing by firing ({} firings of up to {} points, the lasers from the {}): lasers from the '
                     'order of the firings'.format(firings[0][0], num, 'top down' if jump > 0 else 'bottom up'))
+    found = laser_runs(sweeps)
+    if found is not None:
+        return found
     peaks = max(int(rings_by_elevation(pts[:, :3].astype(np.float64)).max()) + 1 for pts in sweeps)
     # Rows for the most peaks of any sweep: the next power of two (a sweep may show more peaks than the samples).
     rows = int(2 ** np.ceil(np.log2(peaks)))
@@ -629,6 +738,33 @@ def recover_lasers(sweeps: List[np.ndarray]) -> tuple:
 # ---------------------------------------------------------------------------------------------------------------------
 # The whole inspection.
 # ---------------------------------------------------------------------------------------------------------------------
+
+def firing_layout(pts: List[np.ndarray], laser: List[np.ndarray], lasers: int) -> Optional[str]:
+    """
+    Whether the files store the points firing by firing: the laser index rises (or falls) within every firing, a
+    firing has at least lasers / 8 points on average, and the points of a firing share their azimuth (the spread of 90%
+    of the firings is below 15 degrees: the azimuth offsets of the lasers, 7.9 degrees on the OT128).
+    :param pts: The points of the sample sweeps (x, y, z first).
+    :param laser: The laser index of every point, from 0.
+    :param lasers: The number of lasers.
+    :return: 'laser_up', 'laser_down', or None.
+    """
+    for split, sign in (('laser_up', 1), ('laser_down', -1)):
+        ok = True
+        for p, ring in zip(pts, laser):
+            starts = np.flatnonzero(np.r_[True, np.diff(ring) * sign <= 0])
+            if len(ring) < 2 or len(ring) / len(starts) < max(4.0, lasers / 8):
+                ok = False
+                break
+            azimuth = np.unwrap(np.arctan2(p[:, 1], p[:, 0]))
+            spread = np.maximum.reduceat(azimuth, starts) - np.minimum.reduceat(azimuth, starts)
+            if np.percentile(spread, 90) > np.radians(15.0):
+                ok = False
+                break
+        if ok:
+            return split
+    return None
+
 
 def placeholder_grid(sweeps: List[np.ndarray], laser: List[np.ndarray], lasers: int) -> Optional[tuple]:
     """
@@ -693,11 +829,14 @@ def pose_table(path: str, num_lidars_hint: int = 0) -> Optional[dict]:
     return None
 
 
-def inspect(inputs: List[str], name: str) -> dict:
+def inspect(inputs: List[str], name: str, one_lidar: bool = False) -> dict:
     """
     Inspect the files of a lidar and propose its seed(s): the sections of a configuration that fit.fit() needs.
     :param inputs: Folders, files or glob patterns of the sweeps.
     :param name: The name of the configuration.
+    :param one_lidar: The files hold one lidar (123D gives a cloud per lidar): its laser values are not split into
+                      lidars, and if most of them do not have one elevation in the frame of the file, the pose of the
+                      lidar is fitted to the points.
     :return: {'seeds': [seed of every lidar model], 'parts': the configuration of the whole file if it has lidars of
               several models (else None), 'notes': what was found}.
     """
@@ -779,7 +918,8 @@ def inspect(inputs: List[str], name: str) -> dict:
             base['grid'] = {'source': 'column', 'repeated_firings': True} if reader.get('repeated_firings') \
                 else {'source': 'column'}
         seed = dict(base, name=name, reader=reader, fit={'options': options})
-        seed['lidar'] = lidar_text(options.get('lasers') or options.get('rank_rows') or 0, 1)
+        lasers = options.get('lasers') or options.get('rank_rows') or options.get('laser_count') or 0
+        seed['lidar'] = lidar_text(lasers, 1)
         seed['fit']['inspect'] = notes
         return {'seeds': [seed], 'parts': None, 'notes': notes}
     # A stored laser value: the lidars of the file.
@@ -793,6 +933,15 @@ def inspect(inputs: List[str], name: str) -> dict:
     if not all(g['in_frame'] for g in groups):
         table = pose_table(samples[0])
     seeds = []
+    if one_lidar and len(groups) > 1:
+        # The values in the frame of the file are the majority or not: the lidar is in that frame, or its pose is fitted.
+        in_frame = sum(g['hi'] - g['lo'] + 1 for g in groups if g['in_frame']) >= 0.95 * sum(
+            g['hi'] - g['lo'] + 1 for g in groups)
+        groups = [{'lo': groups[0]['lo'], 'hi': groups[-1]['hi'], 'in_frame': in_frame, 'lidars': 1}]
+        notes.append('one lidar: the laser values {} to {} are not split'.format(groups[0]['lo'], groups[0]['hi']))
+    if len(groups) == 1 and groups[0]['in_frame']:
+        # One lidar: its laser values keep their numbers from 0, as the lowest values may be missing from these sweeps.
+        groups[0]['lo'] = min(groups[0]['lo'], 0)
     for k, g in enumerate(groups):
         r = dict(reader, laser_index='stored', laser_offset=-g['lo'])
         if len(groups) > 1:
@@ -846,6 +995,14 @@ def inspect(inputs: List[str], name: str) -> dict:
                 notes.append('grid: {} points per firing, the same order of the lasers in every firing, and {:.0%} of '
                              'the points are missing returns at the sensor position (placeholders)'.format(
                                  lasers, found[1]))
+            else:
+                split = firing_layout(pts, local, lasers) if len(groups) == 1 else None
+                if split is not None:
+                    # The file stores the points firing by firing: the firings come from the order of the lasers.
+                    seed['grid'] = {'source': 'column'}
+                    seed['reader'] = dict(seed['reader'], firing_split=split)
+                    notes.append('grid: firing by firing, the laser index {} in every firing'.format(
+                        'rising' if split == 'laser_up' else 'falling'))
         seed['fit']['inspect'] = notes
         seeds.append(seed)
     parts = None

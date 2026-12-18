@@ -144,9 +144,10 @@ bit set (`laser_blocks.put_varint()` and `get_varint()`). This is the varint of 
 ### encode_ints()
 `packing.encode_ints()` stores an array of signed integers: one byte with the size of every integer in bytes (1, 2, 4
 or 8, the smallest that holds all values), then a Zstandard frame of the integers as signed integers of that size. The
-number of integers follows from the size of the decompressed data. The reference encoder uses zstandard 0.25.0 at
-level 19 and writes the size of the decompressed data into the frame header. The reference decoder
-(`zstandard.ZstdDecompressor().decompress()`) needs this size, so another encoder must write it too.
+number of integers follows from the size of the decompressed data. The reference encoder uses libzstd at level 19
+(the module `compression.zstd` of Python 3.14 and later, else the package zstandard 0.23 or newer; libzstd 1.5.6 and
+1.5.7 give the same bytes) and writes the size of the decompressed data into the frame header. The reference decoder
+with the package zstandard needs this size, so another encoder must write it too.
 
 ### The binary range coder
 Most streams are coded with the adaptive binary range coder of LZMA (`entropy.py`). Its state is a 32-bit range and a

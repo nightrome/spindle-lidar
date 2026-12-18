@@ -288,6 +288,20 @@ def firing_gaps(firing: np.ndarray, u: np.ndarray, rows: np.ndarray) -> np.ndarr
     return (np.arange(num) + gaps)[firing]
 
 
+def check_grid(num_firings: int, num_lasers: int, num_points: int) -> None:
+    """
+    Stop before a firing grid far larger than the sweep is allocated: the laser index or the order of the points does
+    not fit the configuration (e.g. a sweep stored firing by firing for a lidar stored laser by laser). The sweep is
+    then stored as it is (SpindleCodec.encode()).
+    :param num_firings: The firings of the grid.
+    :param num_lasers: The lasers of the grid.
+    :param num_points: The points of the sweep.
+    """
+    if num_firings * num_lasers > 64 * num_points + (1 << 22):
+        raise ValueError('{} firings x {} lasers for {} points: the sweep does not fit the configuration'
+                         .format(num_firings, num_lasers, num_points))
+
+
 def build_grid(xyz: np.ndarray, rows: np.ndarray, column: Optional[np.ndarray] = None,
                divisor: int = 1, sort_azimuth: bool = False,
                sequence_key: Optional[np.ndarray] = None) -> Tuple[np.ndarray, int]:
@@ -924,6 +938,7 @@ class ScanCoder:
         else:
             firing, num_firings = build_grid(xyz_in, rows, column, setup.grid_divisor, setup.sort_azimuth,
                                              setup.order_key if setup.order_mode == 'sequence' else None)
+            check_grid(num_firings, num_lasers, len(points))
         self.last_firing, self.last_rows = firing, rows
         cell = firing * num_lasers + rows
         present = np.zeros(num_firings * num_lasers, dtype=bool)

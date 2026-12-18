@@ -147,6 +147,10 @@ def enc_int(state, out, probs, ctx, value, signed):
     while t > 0:
         e += 1
         t >>= 1
+    if e > MAX_EXP:
+        # The decoder reads at most MAX_EXP bits (and the suffix probabilities end there): such an integer cannot be
+        # coded, the codec stores the sweep as it is.
+        raise ValueError('an integer of more than MAX_EXP bits cannot be coded')
     for i in range(1, e):
         enc_bit(state, out, probs, ctx, INT_PREFIX + min(i - 1, MAX_EXP - 1), 1)
     if e < MAX_EXP:

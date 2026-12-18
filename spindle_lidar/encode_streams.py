@@ -94,6 +94,8 @@ def _int_fast(s, out, probs, ctx, value):
     s = _bit(s, out, probs, ctx, INT_SIGN, 1 if value < 0 else 0)
     m = abs(value)
     e = _bit_length(m)
+    if e > MAX_EXP:
+        raise ValueError('an integer of more than MAX_EXP bits cannot be coded')
     for i in range(1, e):
         s = _bit(s, out, probs, ctx, INT_PREFIX + i - 1, 1)
     if e < MAX_EXP:
@@ -125,6 +127,10 @@ def _int(s, out, probs, ctx, value, signed):
     while t > 0:
         e += 1
         t >>= 1
+    if e > MAX_EXP:
+        # The decoder reads at most MAX_EXP bits, and the suffix probabilities end there (a larger integer wrote past
+        # the end of probs): the codec stores such a sweep as it is.
+        raise ValueError('an integer of more than MAX_EXP bits cannot be coded')
     for i in range(1, e):
         s = _bit(s, out, probs, ctx, INT_PREFIX + min(i - 1, MAX_EXP - 1), 1)
     if e < MAX_EXP:

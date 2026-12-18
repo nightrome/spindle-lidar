@@ -14,6 +14,8 @@ The containers (by file extension, see CONTAINERS):
   meters). LAZ needs the package laspy.
 - npy: a structured array (every field) or a 2D array (fields c0, c1, ...).
 - npz: every array with one value per point. An array <N, k> gives the fields <name>0 to <name>k-1 (xyz: x, y, z).
+- ncore_zarr: the lidar store of an NCore clip (.itar, a tar archive of a zarr v2 store, one frame per spin; needs the
+  package numcodecs).
 - parquet, feather: every column. The key-value metadata of the file is returned as metadata.
 """
 
@@ -70,6 +72,15 @@ def read_fields(path: str, container: str, columns: int = 0, dtype: str = 'float
                 out.update(split_array(a, k))
         meta = {k: a.tolist() for k, a in arrays.items() if not (a.ndim >= 1 and len(a) == n and n > 1) and a.size < 64}
         return out, meta
+    if container == 'draco_parquet':
+        return read_draco_row(path), {}
+    if container == 'ncore_zarr':
+        return read_ncore_frame(path), {}
+    if container == 'pandas':
+        # A pickled pandas table (PandaSet: <sequence>/lidar/<frame>.pkl.gz, x, y, z, i, t, d).
+        import pandas as pd
+        table = pd.read_pickle(path)
+        return {str(c): table[c].to_numpy() for c in table.columns}, {}
     if container in ('parquet', 'feather'):
         import pyarrow.feather as feather
         import pyarrow.parquet as pq
@@ -78,6 +89,94 @@ def read_fields(path: str, container: str, columns: int = 0, dtype: str = 'float
                 if k != b'pandas'}
         return {c: t[c].to_numpy() for c in t.column_names}, meta
     raise ValueError('Unknown container ' + container)
+
+
+def parquet_rows(path: str) -> int:
+    """ The number of rows of a parquet file (from its footer). """
+    import pyarrow.parquet as pq
+    return pq.ParquetFile(path).metadata.num_rows
+
+
+def read_draco_row(sweep: str) -> Dict[str, np.ndarray]:
+    """
+    The fields of one Draco point cloud in a row of a parquet file (PhysicalAI-AV: <clip>.lidar_top_360fov.parquet, one
+    spin per row, column draco_encoded_pointcloud): x, y, z (the frame of the lidar), and every named attribute,
+    model_element split into beam and column.
+    :param sweep: '<file>#<row>'.
+    :return: {field: <N> values, in the order of the Draco point cloud}.
+    """
+    import DracoPy
+    import pyarrow.parquet as pq
+    path, row = sweep.rsplit('#', 1)
+    pf = pq.ParquetFile(path)
+    row, start = int(row), 0
+    for g in range(pf.num_row_groups):
+        n = pf.metadata.row_group(g).num_rows
+        if row < start + n:
+            blob = pf.read_row_group(g, columns=['draco_encoded_pointcloud']).column(0)[row - start].as_py()
+            break
+        start += n
+    else:
+        raise IndexError('{}: no row {}'.format(path, row))
+    mesh = DracoPy.decode(blob)
+    xyz = np.asarray(mesh.points, dtype=np.float32).reshape(-1, 3)
+    out = {'x': xyz[:, 0], 'y': xyz[:, 1], 'z': xyz[:, 2]}
+    for attribute in getattr(mesh, 'attributes', None) or []:
+        name, data = attribute.get('name'), np.asarray(attribute['data'])
+        if name == 'model_element':
+            data = data.reshape(-1, 2)
+            out['beam'], out['column'] = data[:, 0], data[:, 1]
+        elif name:
+            out[name] = data.reshape(len(xyz), -1)[:, 0] if data.size == len(xyz) else data.reshape(-1)
+    return out
+
+
+def ncore_frames(path: str) -> list:
+    """
+    The frames of the lidar store of an NCore clip (<clip>.ncore4-<lidar>.zarr.itar, a tar archive of a zarr v2 store).
+    :param path: The itar file.
+    :return: The names of the frames (the folders below lidars/<lidar>/frames), in the order of the archive.
+    """
+    import tarfile
+    out = []
+    with tarfile.open(path) as t:
+        for m in t:
+            if m.name.endswith('/ray_bundle/model_element/.zarray'):
+                out.append(m.name.split('/frames/')[1].split('/')[0])
+    return out
+
+
+def read_ncore_frame(sweep: str) -> Dict[str, np.ndarray]:
+    """
+    The fields of one frame (spin) of an NCore lidar store: the zarr arrays are blosc chunks (one chunk per array), read
+    with the package numcodecs. Only the rays with a return (ray_bundle_returns_valid_mask_packed) are kept. A ray has a
+    direction (unit vector), the distance of its first return, the intensity, the time in us, and model_element =
+    (beam, column), so x, y, z = direction * distance.
+    :param sweep: '<itar file>#<frame>'.
+    :return: {field: <N> values, in the order of the ray bundle}: x, y, z, intensity, timestamp, beam, column.
+    """
+    import tarfile
+    import numcodecs.blosc as blosc
+    path, frame = sweep.rsplit('#', 1)
+    lidar = os.path.basename(path).split('.ncore4-')[1].split('.zarr')[0]
+    base = 'lidars/{}/frames/{}/'.format(lidar, frame)
+    with tarfile.open(path) as t:
+
+        def chunk(name: str, dtype: str, shape: tuple) -> np.ndarray:
+            f = t.extractfile(base + name)
+            return np.frombuffer(blosc.decompress(f.read()), dtype=dtype).reshape(shape)
+
+        n = len(chunk('ray_bundle/timestamp_us/0', '<u8', (-1,)))
+        direction = chunk('ray_bundle/direction/0.0', '<f4', (n, 3))
+        element = chunk('ray_bundle/model_element/0.0', '<u2', (n, 2))
+        stamp = chunk('ray_bundle/timestamp_us/0', '<u8', (n,))
+        dist = chunk('ray_bundle_returns/distance_m/0.0', '<f4', (-1, n))[0]
+        inten = chunk('ray_bundle_returns/intensity/0.0', '<f4', (-1, n))[0]
+        valid = np.unpackbits(chunk('ray_bundle_returns_valid_mask_packed/0', '|u1', (-1,)))[:n].astype(bool)
+    xyz = direction * dist[:, None]
+    k = valid
+    return {'x': xyz[k, 0], 'y': xyz[k, 1], 'z': xyz[k, 2], 'intensity': inten[k], 'timestamp': stamp[k],
+            'beam': element[k, 0], 'column': element[k, 1]}
 
 
 def split_array(a: np.ndarray, name: str) -> Dict[str, np.ndarray]:

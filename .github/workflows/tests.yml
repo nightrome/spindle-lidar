@@ -16,6 +16,8 @@ jobs:
         include:
           - os: ubuntu-latest
             python: "3.10"
+          - os: ubuntu-latest
+            python: "3.14"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,3 +48,15 @@ jobs:
       - run: python -m pytest tests/test_fit_matrix.py -v
         env:
           SPINDLE_FIT_MATRIX: "1"
+
+  ros2-nodes:
+    # The ROS 2 nodes, built and run in the containers of ROS 2 Humble and Jazzy (ros2/ci.sh), a few minutes.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    container: ros:${{ matrix.distro }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ros2/ci.sh

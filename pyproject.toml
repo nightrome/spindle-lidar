@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spindle-lidar"
-version = "1.1.0"
+version = "1.1.1"
 description = "Spindle, a lidar codec for spinning lidars: every point within a bound, in its order, with all channels."
 readme = "README.md"
 license = "Apache-2.0"
@@ -19,19 +19,20 @@ classifiers = [
     "Topic :: Scientific/Engineering",
     "Topic :: System :: Archiving :: Compression",
 ]
-# zstandard is pinned: its output is part of the payload, so another version may give other bytes.
+# Zstandard is part of the payload. Python 3.14 has it in the standard library. libzstd 1.5.6 and 1.5.7 (zstandard
+# 0.23 to 0.25) give the same bytes, and any version decodes every payload.
 dependencies = [
     "numpy>=1.22",
     "numba>=0.57",
     "scipy>=1.9",
-    "zstandard==0.25.0",
+    "zstandard>=0.23; python_version < '3.14'",
 ]
 
 [project.optional-dependencies]
 # Readers of Argoverse 2 and KITScenes (pyarrow) and of LAZ files (laspy with lazrs).
 datasets = ["pyarrow>=10", "laspy[lazrs]>=2"]
 plot = ["matplotlib>=3.5"]
-py123d = ["py123d==0.7.0"]
+py123d = ["py123d>=0.7.0,<0.10"]
 # The command "spindle bag": ROS 1 and ROS 2 bags, without a ROS installation.
 rosbag = ["rosbags>=0.11,<0.12"]
 test = ["pytest>=7"]
