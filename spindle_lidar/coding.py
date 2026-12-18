@@ -63,7 +63,7 @@ RANGE_TRIES = {(False, False): 'plain', (False, True): 'best_of', (True, False):
 # The angles.
 # ---------------------------------------------------------------------------------------------------------------------
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wrap(x):
     return (x + PI) % TWO_PI - PI
 
@@ -80,7 +80,7 @@ def sector_of_firings(num_firings: int, sectors: int) -> tuple:
     return bounds.astype(np.int64), (np.searchsorted(bounds, np.arange(num_firings), 'right') - 1).astype(np.int64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def angle_pass(cells, num_lasers, q_firing, firing_offset, q_offset, q_elev, tilt0, tilt1, has_tilt, wave, has_wave,
                origin, offsets, qr, qel, qaz, az_true, el_true, predict_el, predict_az, decode, b_r, b_t, sector=None):
     """
@@ -164,7 +164,7 @@ def angle_pass(cells, num_lasers, q_firing, firing_offset, q_offset, q_elev, til
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def angle_pass_both(cells, num_lasers, q_firing, firing_offset, q_offset, q_elev, tilt0, tilt1, has_tilt, wave, has_wave,
                     origin, offsets, qr, qel0, qaz0, qel1, qaz1, az_true, el_true, b_r, b_t, sector=None):
     """
@@ -257,7 +257,7 @@ def angle_pass_both(cells, num_lasers, q_firing, firing_offset, q_offset, q_elev
     return out, trig
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def angle_mix(cells, num_lasers, origin, offsets, qr, b_r, trig_el, trig_az):
     """
     The decoded points of angle_pass() with the prediction along the scan for one angle only: the elevation
@@ -291,7 +291,7 @@ def angle_mix(cells, num_lasers, origin, offsets, qr, b_r, trig_el, trig_az):
 # The mask and the range.
 # ---------------------------------------------------------------------------------------------------------------------
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def code_gaps(mask, decode, state, buf, row0=0, rows_total=0):
     """
     The mask as the gaps between the points of each laser, laser by laser. Every gap (the empty cells before a point) is
@@ -328,7 +328,7 @@ def code_gaps(mask, decode, state, buf, row0=0, rows_total=0):
             last = k
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def code_range_grid2(qr, mask, known, best_of, decode, state, buf):
     """
     scan.code_range_grid() with two options. With known, the mask is coded in its own stream (code_gaps()) and not
@@ -448,6 +448,31 @@ class ContextCoders:
 # The codec.
 # ---------------------------------------------------------------------------------------------------------------------
 
+def run_parts(threads, parts: list) -> list:
+    """
+    Run the parts of an encode that do not depend on each other: side by side on the threads, or one after the other.
+    :param threads: The threads (laser_blocks.Threads), or None: one after the other in the calling thread.
+    :param parts: The parts (functions without arguments).
+    :return: Their results, in order. An error of a part is raised again, that of the first part in the list first.
+    """
+    if threads is None or threads.count == 1:
+        return [part() for part in parts]
+
+    saved = choices.current()
+
+    def call(part):
+        try:
+            with choices.inherit(saved):      # The scope of the choices of the calling thread (choices.py).
+                return True, part()
+        except Exception as e:  # noqa: BLE001  (raised again below, in the order of the parts)
+            return False, e
+    results = threads.together([lambda part=part: call(part) for part in parts])
+    for ok, value in results:
+        if not ok:
+            raise value
+    return [value for _, value in results]
+
+
 class StreamCoder(scan.ScanCoder):
     """ ScanCoder with the angle prediction along the scan, the gap mask and the best-of range predictor. """
 
@@ -537,136 +562,170 @@ class StreamCoder(scan.ScanCoder):
             qr[present_k, present_j] = np.maximum(np.round(r / (2 * b_r)).astype(np.int64), 1)
         scan.check_range_steps(qr, 2 * b_r)
         valid = qr > 0
-        self.last_model = fit_direction_model(az, el - self._wave(az), valid)
-        model_bytes = model_to_bytes(self.last_model, setup.laser_tables)
-        model = model_from_bytes(model_bytes, num_firings, setup.laser_tables)
-        self.coded_model = model          # For the order by the coded azimuth (scan.azimuth_order()).
-
-        # Step 5: the corrections, with and without the prediction along the scan. The smaller stream wins.
-        cells = np.arange(num_firings * num_lasers) if setup.placeholders else np.flatnonzero(present.ravel())
-        args = self._angle_args(model, coef.astype(np.float64), num_firings)
-        sector = sector_of_firings(num_firings, self.sectors)[1] if self.sectors > 1 else None
-        qr_flat = np.ascontiguousarray(qr.ravel())
-        ctx = range_contexts(qr[valid])
-        flags = 0
-        streams = {}
-        decoded = {}           # The decoded points of every try, reused below.
-        from . import encode_streams
+        # The rest is three parts that only read the grids above: the angles (steps 4 to 6 and the order), the range and
+        # the intensity (step 7). They run side by side on the threads of the encoder, or one after the other with one
+        # thread. Each part computes the same values either way, so the payload does not depend on the threads. The
+        # choices are recorded afterwards in the calling thread, in the order of the steps.
         fix_el, fix_az = choices.fixed('elevation', 'off'), choices.fixed('azimuth', 'off')
-        if fix_el is not None:
-            # The flags fixed per lidar (choices.py): one pass with them, the values of that try of the search.
-            use_el = bool(self.allowed & PREDICT_EL) and fix_el == 'on'
-            use_az = bool(self.allowed & PREDICT_AZ) and fix_az == 'on'
-            qel, qaz = np.zeros(qr.size, dtype=np.int64), np.zeros(qr.size, dtype=np.int64)
-            xyz_hat = np.zeros((num_firings * num_lasers, 3))
-            xyz_hat[cells] = angle_pass(cells, *args, qr_flat, qel, qaz, az.ravel(), el.ravel(), use_el, use_az, False,
-                                        b_r, b_t, sector)
-            el_bytes = encode_streams.ints_stream(qel[valid.ravel()], ctx, 16)
-            az_bytes = encode_streams.ints_stream(qaz[valid.ravel()], ctx, 16)
-            flags |= (PREDICT_EL if use_el else 0) | (PREDICT_AZ if use_az else 0)
-            choices.record('elevation', 'on' if use_el else 'off')
-            choices.record('azimuth', 'on' if use_az else 'off')
-            use_el = use_az = None
-        else:
-            # Both passes in one loop: the values of angle_pass() with both flags off and with both on.
-            q = [np.zeros(qr.size, dtype=np.int64) for _ in range(4)]
-            both, trig = angle_pass_both(cells, *args, qr_flat, *q, az.ravel(), el.ravel(), b_r, b_t, sector)
-            for predict in (False, True):
-                qel, qaz = q[2 * predict], q[2 * predict + 1]
-                decoded[predict] = both[int(predict)]
-                streams[predict] = (qel, qaz, encode_streams.ints_stream(qel[valid.ravel()], ctx, 16),
-                                    encode_streams.ints_stream(qaz[valid.ravel()], ctx, 16))
-            use_el = bool(self.allowed & PREDICT_EL) and len(streams[True][2]) < len(streams[False][2])
-            use_az = bool(self.allowed & PREDICT_AZ) and len(streams[True][3]) < len(streams[False][3])
-            choices.record('elevation', 'on' if use_el else 'off',
-                           {'off': len(streams[False][2]), 'on': len(streams[True][2])})
-            choices.record('azimuth', 'on' if use_az else 'off',
-                           {'off': len(streams[False][3]), 'on': len(streams[True][3])})
-            flags |= (PREDICT_EL if use_el else 0) | (PREDICT_AZ if use_az else 0)
-            qel, el_bytes = streams[use_el][0], streams[use_el][2]
-            qaz, az_bytes = streams[use_az][1], streams[use_az][3]
-            xyz_hat = np.zeros((num_firings * num_lasers, 3))
-        if use_el is None:
-            pass
-        elif use_el == use_az:
-            # Decoding with the corrections of one try gives the points that try computed (the same arithmetic).
-            xyz_hat[cells] = decoded[use_el]
-        else:
-            # Decoding with the elevation of one try and the azimuth of the other gives the angles of those tries
-            # (angle_mix() puts the points together, the values of angle_pass() in decode mode).
-            xyz_hat[cells] = angle_mix(cells, num_lasers, args[10], args[11], qr_flat, b_r, trig[int(use_el)],
-                                       trig[int(use_az)])
-        xyz_hat = xyz_hat.reshape(num_firings, num_lasers, 3)
-
-        # Step 6: the points that are still too far off.
-        if present_k is None:
-            err = np.where(present, np.linalg.norm(xyz_hat - grid, axis=2), 0).ravel()
-            idx = np.nonzero(err > tol * MARGIN)[0]
-        else:
-            # The cells with a point only (as above): the same errors, in the same order.
-            err = np.linalg.norm(xyz_hat[present_k, present_j] - grid[present_k, present_j], axis=1)
-            idx = cells[err > tol * MARGIN]
-        fallback = np.round(grid.reshape(-1, 3)[idx].astype(np.float64) / tol).astype(np.int64)
-
-        # Step 7: the mask and the range (every allowed combination, the smallest wins), then the intensity.
-        mask = valid.astype(np.int64)
-        best = None
-        # The coders of the fast streams code all choices in one pass (the same streams, see one_pass.FastCoders).
-        tries = [(gap, best_of) for gap in (False, True) if not gap or self.allowed & GAP_MASK
-                 for best_of in (False, True) if not best_of or self.allowed & BEST_OF]
         fix_range = choices.fixed('range', 'plain')
-        if fix_range is not None:
-            # Fixed per lidar (choices.py): only that combination (the plain range if it is not allowed).
-            tries = [t for t in tries if RANGE_TRIES[t] == fix_range] or tries[:1]
-        at_once = getattr(self.coders, 'code_range_tries', None)
-        ranges = at_once(qr, mask, tries) if at_once is not None else None
-        gap_bytes = None
-        sizes = {}
-        for gap, best_of in tries:
-            if gap and gap_bytes is None:
-                gap_bytes = encode_streams.gap_stream(mask, 0, 0).tobytes()
-            mask_bytes = gap_bytes if gap else b''
-            if ranges is not None:
-                range_bytes = ranges[(gap, best_of)]
+        threads = getattr(self, 'threads', None)
+        # The order needs the decoded points only in the order by the coded azimuth: else it is a part of its own.
+        order_apart = order and setup.order_mode != 'azimuth'
+
+        def each(fn, items: list) -> list:
+            # fn of every item, side by side on the threads.
+            return [fn(item) for item in items] if threads is None else threads.map(fn, items)
+
+        def angles() -> tuple:
+            """ Steps 4 to 6 and the order: the model, the angle corrections, the fallback points, the order. """
+            self.last_model = fit_direction_model(az, el - self._wave(az), valid)
+            model_bytes = model_to_bytes(self.last_model, setup.laser_tables)
+            model = model_from_bytes(model_bytes, num_firings, setup.laser_tables)
+            self.coded_model = model          # For the order by the coded azimuth (scan.azimuth_order()).
+
+            # Step 5: the corrections, with and without the prediction along the scan. The smaller stream wins.
+            cells = np.arange(num_firings * num_lasers) if setup.placeholders else np.flatnonzero(present.ravel())
+            args = self._angle_args(model, coef.astype(np.float64), num_firings)
+            sector = sector_of_firings(num_firings, self.sectors)[1] if self.sectors > 1 else None
+            qr_flat = np.ascontiguousarray(qr.ravel())
+            ctx = range_contexts(qr[valid])
+            flags = 0
+            streams = {}
+            decoded = {}           # The decoded points of every try, reused below.
+            records = []
+            from . import encode_streams
+            if fix_el is not None:
+                # The flags fixed per lidar (choices.py): one pass with them, the values of that try of the search.
+                use_el = bool(self.allowed & PREDICT_EL) and fix_el == 'on'
+                use_az = bool(self.allowed & PREDICT_AZ) and fix_az == 'on'
+                qel, qaz = np.zeros(qr.size, dtype=np.int64), np.zeros(qr.size, dtype=np.int64)
+                xyz_hat = np.zeros((num_firings * num_lasers, 3))
+                xyz_hat[cells] = angle_pass(cells, *args, qr_flat, qel, qaz, az.ravel(), el.ravel(), use_el, use_az,
+                                            False, b_r, b_t, sector)
+                el_bytes = encode_streams.ints_stream(qel[valid.ravel()], ctx, 16)
+                az_bytes = encode_streams.ints_stream(qaz[valid.ravel()], ctx, 16)
+                flags |= (PREDICT_EL if use_el else 0) | (PREDICT_AZ if use_az else 0)
+                records.append(('elevation', 'on' if use_el else 'off'))
+                records.append(('azimuth', 'on' if use_az else 'off'))
+                use_el = use_az = None
+            else:
+                # Both passes in one loop: the values of angle_pass() with both flags off and with both on.
+                q = [np.zeros(qr.size, dtype=np.int64) for _ in range(4)]
+                both, trig = angle_pass_both(cells, *args, qr_flat, *q, az.ravel(), el.ravel(), b_r, b_t, sector)
+                coded = each(lambda values: encode_streams.ints_stream(values[valid.ravel()], ctx, 16), q)
+                for predict in (False, True):
+                    decoded[predict] = both[int(predict)]
+                    streams[predict] = (q[2 * predict], q[2 * predict + 1], coded[2 * predict], coded[2 * predict + 1])
+                use_el = bool(self.allowed & PREDICT_EL) and len(streams[True][2]) < len(streams[False][2])
+                use_az = bool(self.allowed & PREDICT_AZ) and len(streams[True][3]) < len(streams[False][3])
+                records.append(('elevation', 'on' if use_el else 'off',
+                                {'off': len(streams[False][2]), 'on': len(streams[True][2])}))
+                records.append(('azimuth', 'on' if use_az else 'off',
+                                {'off': len(streams[False][3]), 'on': len(streams[True][3])}))
+                flags |= (PREDICT_EL if use_el else 0) | (PREDICT_AZ if use_az else 0)
+                qel, el_bytes = streams[use_el][0], streams[use_el][2]
+                qaz, az_bytes = streams[use_az][1], streams[use_az][3]
+                xyz_hat = np.zeros((num_firings * num_lasers, 3))
+            if use_el is None:
+                pass
+            elif use_el == use_az:
+                # Decoding with the corrections of one try gives the points that try computed (the same arithmetic).
+                xyz_hat[cells] = decoded[use_el]
+            else:
+                # Decoding with the elevation of one try and the azimuth of the other gives the angles of those tries
+                # (angle_mix() puts the points together, the values of angle_pass() in decode mode).
+                xyz_hat[cells] = angle_mix(cells, num_lasers, args[10], args[11], qr_flat, b_r, trig[int(use_el)],
+                                           trig[int(use_az)])
+            xyz_hat = xyz_hat.reshape(num_firings, num_lasers, 3)
+
+            # Step 6: the points that are still too far off.
+            if present_k is None:
+                err = np.where(present, np.linalg.norm(xyz_hat - grid, axis=2), 0).ravel()
+                idx = np.nonzero(err > tol * MARGIN)[0]
+            else:
+                # The cells with a point only (as above): the same errors, in the same order.
+                err = np.linalg.norm(xyz_hat[present_k, present_j] - grid[present_k, present_j], axis=1)
+                idx = cells[err > tol * MARGIN]
+            fallback = np.round(grid.reshape(-1, 3)[idx].astype(np.float64) / tol).astype(np.int64)
+
+            # The order of the points, as in ScanCoder.
+            xyz_dec = xyz_hat.reshape(-1, 3).copy()
+            if len(idx) > 0:
+                xyz_dec[idx] = fallback * tol
+            order_bytes = self._encode_order(firing, rows, xyz_dec[cell]) if order and not order_apart else b''
+            return model_bytes, flags, qel, qaz, el_bytes, az_bytes, idx, fallback, order_bytes, records
+
+        def ranges() -> tuple:
+            """ Step 7: the mask and the range (every allowed combination, the smallest wins). """
+            from . import encode_streams
+            mask = valid.astype(np.int64)
+            best = None
+            # The coders of the fast streams code all choices in one pass (the same streams, see one_pass.FastCoders).
+            tries = [(gap, best_of) for gap in (False, True) if not gap or self.allowed & GAP_MASK
+                     for best_of in (False, True) if not best_of or self.allowed & BEST_OF]
+            if fix_range is not None:
+                # Fixed per lidar (choices.py): only that combination (the plain range if it is not allowed).
+                tries = [t for t in tries if RANGE_TRIES[t] == fix_range] or tries[:1]
+            at_once = getattr(self.coders, 'code_range_tries', None)
+            tried = at_once(qr, mask, tries) if at_once is not None else None
+            gap_bytes = None
+            sizes = {}
+            for gap, best_of in tries:
+                if gap and gap_bytes is None:
+                    gap_bytes = encode_streams.gap_stream(mask, 0, 0).tobytes()
+                mask_bytes = gap_bytes if gap else b''
+                if tried is not None:
+                    range_bytes = tried[(gap, best_of)]
+                else:
+                    state, out = enc_init(64 + 8 * qr.size)
+                    self.coders.code_range(np.ascontiguousarray(qr), mask, gap, best_of, False, state, out)
+                    range_bytes = enc_finish(state, out).tobytes()
+                size = len(mask_bytes) + len(range_bytes)
+                sizes[RANGE_TRIES[(gap, best_of)]] = size
+                if best is None or size < best[0]:
+                    best = (size, gap, best_of, mask_bytes, range_bytes)
+            _, gap, best_of, mask_bytes, range_bytes = best
+            record = ('range', RANGE_TRIES[(gap, best_of)], sizes if fix_range is None else None)
+            return mask, gap, best_of, mask_bytes, range_bytes, record
+
+        def intensity() -> tuple:
+            """ Step 7: the intensity levels and their stream. """
+            levels = np.zeros(num_firings * num_lasers, dtype=np.int64)
+            if not setup.placeholders:
+                self._set_levels(setup.intensity_levels)
+                quantized = self.quantizer.values(self.quantizer.indices(points[:, 3]))
+                if self.levels < 16 and spearman(points[:, 3], quantized) < MIN_RHO:
+                    self._set_levels(16)
+            levels[cell] = self.quantizer.indices(points[:, 3])
+            levels = levels.reshape(num_firings, num_lasers)
+            stream_of = getattr(self.coders, 'intensity_bytes', None)
+            if stream_of is not None:
+                # The faster coder: the same bytes as code_intensity(). It may change the levels in place (RDO).
+                intensity_bytes = stream_of(levels, qr, self.num_bits)
             else:
                 state, out = enc_init(64 + 8 * qr.size)
-                self.coders.code_range(np.ascontiguousarray(qr), mask, gap, best_of, False, state, out)
-                range_bytes = enc_finish(state, out).tobytes()
-            size = len(mask_bytes) + len(range_bytes)
-            sizes[RANGE_TRIES[(gap, best_of)]] = size
-            if best is None or size < best[0]:
-                best = (size, gap, best_of, mask_bytes, range_bytes)
-        _, gap, best_of, mask_bytes, range_bytes = best
-        choices.record('range', RANGE_TRIES[(gap, best_of)], sizes if fix_range is None else None)
-        flags |= (GAP_MASK if gap else 0) | (BEST_OF if best_of else 0)
+                self.coders.code_intensity(np.ascontiguousarray(levels), qr, self.num_bits, False, state, out)
+                intensity_bytes = enc_finish(state, out).tobytes()
+            return levels, intensity_bytes
 
-        levels = np.zeros(num_firings * num_lasers, dtype=np.int64)
-        if not setup.placeholders:
-            self._set_levels(setup.intensity_levels)
-            quantized = self.quantizer.values(self.quantizer.indices(points[:, 3]))
-            if self.levels < 16 and spearman(points[:, 3], quantized) < MIN_RHO:
-                self._set_levels(16)
-        levels[cell] = self.quantizer.indices(points[:, 3])
-        levels = levels.reshape(num_firings, num_lasers)
-        stream_of = getattr(self.coders, 'intensity_bytes', None)
-        if stream_of is not None:
-            # The faster coder: the same bytes as code_intensity(). It may change the levels in place (RDO).
-            intensity_bytes = stream_of(levels, qr, self.num_bits)
-        else:
-            state, out = enc_init(64 + 8 * qr.size)
-            self.coders.code_intensity(np.ascontiguousarray(levels), qr, self.num_bits, False, state, out)
-            intensity_bytes = enc_finish(state, out).tobytes()
+        def order_part() -> bytes:
+            """ The order of the points, as in ScanCoder. """
+            return self._encode_order(firing, rows, None)
+
+        parts = run_parts(threads, [angles, ranges, intensity] + ([order_part] if order_apart else []))
+        model_bytes, flags, qel, qaz, el_bytes, az_bytes, idx, fallback, order_bytes, records = parts[0]
+        if order_apart:
+            order_bytes = parts[3]
+        mask, gap, best_of, mask_bytes, range_bytes, range_record = parts[1]
+        levels, intensity_bytes = parts[2]
+        for record in records + [range_record]:
+            choices.record(*record)
+        flags |= (GAP_MASK if gap else 0) | (BEST_OF if best_of else 0)
         value_bytes = [mask_bytes, range_bytes, el_bytes, az_bytes, intensity_bytes]
         # The grids behind the streams, for an encoder that codes them in another layout (in chunks, laser_blocks.py).
         self.last_grids = {'qr': qr, 'mask': mask, 'qel': qel.reshape(num_firings, num_lasers),
                            'qaz': qaz.reshape(num_firings, num_lasers), 'levels': levels, 'gap': gap,
                            'best_of': best_of}
-
-        # The order of the points, as in ScanCoder.
-        xyz_dec = xyz_hat.reshape(-1, 3).copy()
-        if len(idx) > 0:
-            xyz_dec[idx] = fallback * tol
-        order_bytes = self._encode_order(firing, rows, xyz_dec[cell]) if order else b''
         blobs = [coef.tobytes()] + model_bytes + value_bytes + [encode_ints(idx), encode_ints(fallback.ravel()),
                                                                 order_bytes]
         payload = pack(blobs, struct.pack('<dIfBB', tol, num_firings, np.float32(RADIAL_SHARE), self.levels & 255, flags))

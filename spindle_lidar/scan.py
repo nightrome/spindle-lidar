@@ -53,6 +53,7 @@ from .packing import decode_ints, encode_ints
 from .direction import (ANGLE_RES, FIRING_RES, MARGIN, DirectionModel, angle_steps, fit_origins,
                                          origins, range_contexts, split_budget, wrap)
 NO_TABLE = 65535  # A firing without a laser table.
+from . import choices
 from . import mixing
 from . import kernels_decode as kernels
 from .kernels_encode import average_ranks, direction_fit
@@ -215,7 +216,7 @@ def scan_angle(xyz: np.ndarray, rows: np.ndarray) -> np.ndarray:
     return u
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sequence_firings(rows, keys, num_rows):
     """
     The firings of a file that is stored firing by firing in the firing sequence of the sensor: a new firing starts
@@ -364,7 +365,7 @@ def canonical_order(firing: np.ndarray, rows: np.ndarray, order_key: np.ndarray)
     return np.lexsort((rows, firing + order_key[rows]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def code_order_groups(positions, group, decode, state, buf):
     """
     Code the order of the points as exceptions to the canonical order, like code_order(), for the order of the firing
@@ -496,7 +497,7 @@ def azimuth_order(firing: np.ndarray, rows: np.ndarray, model: DirectionModel, d
     return np.lexsort((firing, rows, key))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def bit_length(x):
     n = 0
     while x > 0:
@@ -505,7 +506,7 @@ def bit_length(x):
     return n
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def code_order(positions, decode, state, buf):
     """
     Code the order of the points as exceptions to the canonical order. For every point of the file, in turn, the
@@ -796,7 +797,7 @@ def model_from_bytes(blobs: List[bytes], num_firings: int, tables: np.ndarray) -
                           np.array([tilt_cos, tilt_sin], dtype=np.float32))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def code_range_grid(qr, decode, state, buf):
     """
     Code the mask and the quantized ranges of the grid, firing by firing. The context of the mask is whether the same
@@ -846,7 +847,7 @@ def code_range_grid(qr, decode, state, buf):
                 last[j] = qr[k, j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def code_intensity_grid(levels, qr, num_bits, decode, state, buf):
     """
     Code the intensity levels of the grid with two mixed models (mixing.py). The context of the first model is the
@@ -1191,13 +1192,24 @@ class MultiLidarCoder:
         lidar_of = points[:, 4].astype(np.int64) // num_lasers
         payloads, counts, rows, index = [], [], [], []
         self.last_sizes = {}
-        for i, (rot, trans) in enumerate(self.lidars):
+        # The lidars are coded side by side on the threads (if the coder has them), each by its own coder, made in the
+        # order of the lidars.
+        coders = [ScanCoder(self.setup, self.tol) for _ in self.lidars]
+        threads = getattr(self, 'threads', None)
+        saved = choices.current()
+
+        def one(i: int) -> tuple:
+            rot, trans = self.lidars[i]
             m = np.flatnonzero(lidar_of == i)
             local = points[m].copy()
             local[:, :3] = ((points[m, :3].astype(np.float64) - trans) @ rot).astype(np.float32)
             local[:, 4] = points[m, 4] - i * num_lasers
-            codec = ScanCoder(self.setup, self.tol)
-            payloads.append(codec.encode(local, order=False))
+            with choices.inherit(saved):        # The scope of the choices of the calling thread (choices.py).
+                return m, coders[i].encode(local, order=False)
+        lidars = range(len(self.lidars))
+        done = [one(i) for i in lidars] if threads is None else threads.map(one, list(lidars))
+        for codec, (m, payload) in zip(coders, done):
+            payloads.append(payload)
             counts.append(np.unique(codec.last_firing, return_inverse=True)[1].astype(np.int64))
             rows.append(codec.last_rows)
             index.append(m)
@@ -1242,12 +1254,16 @@ class MultiLidarCoder:
             g = np.round(np.median(np.lib.stride_tricks.sliding_window_view(padded, window), axis=1)).astype(np.int64)
             base = frac + g[0]
             g = g - g[0]
-            best = None
-            for delta in np.linspace(-0.25, 0.25, 51):
-                phase = np.float32(base + delta)
+            def cost_of(phase: np.float32) -> int:
                 canon, _ = self._merge(counts[:i + 1], rows[:i + 1], np.array(phases + [phase], dtype=np.float32),
                                        ahead + [g], orders[:i + 1])
-                cost = int(np.sum(np.diff(np.concatenate(index[:i + 1])[canon]) < 0))
+                return int(np.sum(np.diff(np.concatenate(index[:i + 1])[canon]) < 0))
+            # The phases on the fine grid side by side on the threads (if the coder has them), the first best kept.
+            tried = [np.float32(base + delta) for delta in np.linspace(-0.25, 0.25, 51)]
+            threads = getattr(self, 'threads', None)
+            costs = [cost_of(phase) for phase in tried] if threads is None else threads.map(cost_of, tried)
+            best = None
+            for phase, cost in zip(tried, costs):
                 if best is None or cost < best[0]:
                     best = (cost, phase)
             phases.append(best[1])

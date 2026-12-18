@@ -812,7 +812,7 @@ def decode_pass(num_firings, num_lasers, gap_mask, mask, best_of, predict_el, pr
 # The fast streams (encoder).
 # ---------------------------------------------------------------------------------------------------------------------
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def enc_bits(state, out, value, num_bits):
     """ Encode num_bits (at most 16) equiprobable bits at once (read by _int_fast()). """
     r = state[1] >> np.uint64(num_bits)
@@ -823,7 +823,7 @@ def enc_bits(state, out, value, num_bits):
         _shift_low(state, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def enc_int_fast(state, out, probs, ctx, value):
     """ Encode a signed integer of the fast streams, see _int_fast(). """
     if value == 0:
@@ -849,7 +849,7 @@ def enc_int_fast(state, out, probs, ctx, value):
         enc_bits(state, out, (m >> rest) & ((1 << num) - 1), num)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def encode_range_fast(qr, mask, known, best_of, state, buf, row0=0, rows_total=0):
     """
     coding.code_range_grid2() (encoding) with the residuals of enc_int_fast().
@@ -896,7 +896,7 @@ def encode_range_fast(qr, mask, known, best_of, state, buf, row0=0, rows_total=0
                 last[j] = qrow[j]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def encode_intensity_fast(levels, qr, num_bits, state, buf, row0=0, rows_total=0):
     """
     The intensity of the fast streams (encoding): only the cells with a return (the level of the others is 0), every

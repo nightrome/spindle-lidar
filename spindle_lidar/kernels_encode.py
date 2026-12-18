@@ -23,7 +23,7 @@ TABLE_SIZE = 1 << 14         # The slots of the hash table of the distinct value
 MAX_INTEGER = 1 << 16        # Integer values below this are counted directly.
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _codes_of(x):
     """
     The code of every value: its position among the distinct values in increasing order (codes may skip numbers).
@@ -83,7 +83,7 @@ def _codes_of(x):
     return codes, count
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ranks_of_codes(codes, num_codes):
     """ The mean rank of every value from its code: the values below it plus (its count + 1) / 2. """
     count = np.zeros(num_codes, dtype=np.int64)
@@ -117,13 +117,13 @@ def average_ranks(values: np.ndarray) -> np.ndarray:
     return _ranks_of_codes(codes, num)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wrap(angle):
     """ direction.wrap() for one angle (Python's float modulo, as numpy's). """
     return (angle + np.pi) % (2 * np.pi) - np.pi
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _median(buf, n):
     """
     The median of buf[:n] as np.median computes it: the middle value, or the mean of the two middle values. buf is
@@ -177,7 +177,7 @@ def _median(buf, n):
     return (lower + upper) / 2
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def direction_fit(az, el, valid):
     """
     The loop of scan.fit_direction_model() (direction.DirectionModel.fit()): the elevation of every laser (the median
@@ -230,7 +230,7 @@ def direction_fit(az, el, valid):
     return elev, offset, firing
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def placeholder_distance(grid, sensor):
     """
     :param grid: <np.float32: K, L, 3>. The points of a sweep as a grid.
@@ -249,7 +249,7 @@ def placeholder_distance(grid, sensor):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def group_medians(values, bounds):
     """
     kernels_decode.group_medians() with a selection instead of a sort in every group: the median of every group, NaN
@@ -277,7 +277,7 @@ def group_medians(values, bounds):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _duplicates(bits):
     """
     The loop of find_origins(): in every firing, the smallest hash of direction.find_origins() that two cells share,
@@ -345,7 +345,7 @@ def find_origins(grid: np.ndarray):
     return firings, grid[firings, cells].astype(np.float64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def polar_parts(grid, k, j, origin, offsets):
     """
     The vectors from the sensor to some cells of the grid and their lengths, in one pass: the values of
@@ -376,7 +376,7 @@ def polar_parts(grid, k, j, origin, offsets):
     return v, rxy, r
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def stable_order(values, num):
     """
     np.argsort(values, kind='stable') for integers from 0 to num - 1, by counting: the same permutation.
@@ -396,7 +396,7 @@ def stable_order(values, num):
     return order
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def unwrap_groups(p, order, bounds, out):
     """
     np.unwrap(p[m]) for every group m = order[bounds[g]:bounds[g + 1]], written to out[m] (one compiled pass with the

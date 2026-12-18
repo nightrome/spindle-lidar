@@ -36,7 +36,7 @@ INT_SIZE = INT_SUFFIX + MAX_EXP * MAX_EXP
 
 
 # Encoder state: [low, range, cache, cache_size, pos]. The output buffer is a separate uint8 array.
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def enc_init(capacity):
     state = np.zeros(5, dtype=np.uint64)
     state[1] = 0xFFFFFFFF
@@ -44,7 +44,7 @@ def enc_init(capacity):
     return state, np.zeros(capacity, dtype=np.uint8)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _shift_low(state, out):
     low = state[0]
     if low < np.uint64(0xFF000000) or low >= np.uint64(0x100000000):
@@ -63,7 +63,7 @@ def _shift_low(state, out):
     state[0] = (low & np.uint64(0x00FFFFFF)) << np.uint64(8)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def enc_bit(state, out, probs, ctx, idx, bit):
     p = np.uint64(probs[ctx, idx])
     bound = (state[1] >> np.uint64(PROB_BITS)) * p
@@ -80,7 +80,7 @@ def enc_bit(state, out, probs, ctx, idx, bit):
 
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def enc_finish(state, out):
     for _ in range(5):
         _shift_low(state, out)
@@ -88,7 +88,7 @@ def enc_finish(state, out):
 
 
 # Decoder state: [code, range, pos].
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def dec_init(data):
     state = np.zeros(3, dtype=np.uint64)
     state[1] = 0xFFFFFFFF
@@ -100,7 +100,7 @@ def dec_init(data):
     return state
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _next_byte(state, data):
     pos = state[2]
     state[2] = pos + np.uint64(1)
@@ -109,7 +109,7 @@ def _next_byte(state, data):
     return np.uint64(0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def dec_bit(state, data, probs, ctx, idx):
     p = np.uint64(probs[ctx, idx])
     bound = (state[1] >> np.uint64(PROB_BITS)) * p
@@ -129,7 +129,7 @@ def dec_bit(state, data, probs, ctx, idx):
 
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def enc_int(state, out, probs, ctx, value, signed):
     """ Encode an integer with the binarization described above. """
     if value == 0:
@@ -160,7 +160,7 @@ def enc_int(state, out, probs, ctx, value, signed):
         enc_bit(state, out, probs, ctx, INT_SUFFIX + min(e - 1, MAX_EXP - 1) * MAX_EXP + i, (m >> i) & 1)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def dec_int(state, data, probs, ctx, signed):
     """ Decode an integer encoded with enc_int(). """
     if dec_bit(state, data, probs, ctx, INT_ZERO) == 0:
@@ -177,7 +177,7 @@ def dec_int(state, data, probs, ctx, signed):
     return -m if negative else m
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _encode_ints(values, contexts, num_contexts, signed):
     state, out = enc_init(16 + 8 * len(values))
     probs = np.full((num_contexts, INT_SIZE), PROB_INIT, dtype=np.uint16)
@@ -186,7 +186,7 @@ def _encode_ints(values, contexts, num_contexts, signed):
     return enc_finish(state, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _decode_ints(data, contexts, num_contexts, signed):
     state = dec_init(data)
     probs = np.full((num_contexts, INT_SIZE), PROB_INIT, dtype=np.uint16)

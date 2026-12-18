@@ -298,7 +298,7 @@ def block_bounds(present: np.ndarray, blocks: int) -> np.ndarray:
     return _partition(weight, blocks, MIN_ROWS)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _partition(weight, blocks, min_rows):
     """ The split of the rows into blocks with the smallest largest sum of the weights (dynamic programming). """
     n = len(weight)
@@ -778,7 +778,7 @@ def canonical(valid: np.ndarray, row_order: np.ndarray, keys: np.ndarray, by_las
 # The order in pieces.
 # ---------------------------------------------------------------------------------------------------------------------
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _order_pieces(positions, size, min_size, max_pieces):
     """
     Cut the file into pieces of consecutive points whose canonical positions are consecutive too (in any order). From

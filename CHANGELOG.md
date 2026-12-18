@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2 (not released yet)
+- A faster encoder with the same payloads: the independent steps of a sweep run side by side on the threads (the angles,
+  the range and the intensity of the core, the chunks, the first passes of the intensity RDO, the extra channels and
+  their predictors, the lidars of a file). `api.encode()` takes `threads` (None: all available cores, 1: one core).
+
 ## 1.1.1 (December 2026)
 - Fewer and looser dependencies: zstandard is no longer pinned to 0.25.0 but needs 0.23 or newer, and from Python 3.14
   on Spindle uses the Zstandard module of the standard library instead. All of them give the same bytes (libzstd 1.5.6

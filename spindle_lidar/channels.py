@@ -300,19 +300,18 @@ def encode_q(q: np.ndarray, cx: Context, modes=(ORDER, LASER, FIRING, ZERO), ste
         available = [m for m in available if m == int(mode_f)] or available[:1]
         coders = tuple(c for c in coders if c == coder_f) or ('adaptive',)
 
-    def tries(coders: tuple) -> tuple:
-        """ The smallest stream of the adaptive coder and of the faster coders over the predictors. """
-        best, best_fast = None, None
-        for mode in available:
+    saved = choices.current()
+
+    def streams(mode: int, coders: tuple) -> tuple:
+        """ The streams of one predictor: (the header, that of the adaptive coder, that of the faster coders). """
+        with choices.inherit(saved):        # The scope of the choices of the calling thread (choices.py).
             res, ctx = _predict(q - base, cx.laser, firing, mode, step32, num_lasers, True)
             if cx.side is not None:
                 ctx = ctx * cx.side_count + cx.side
             head = struct.pack('<Bfq', mode, step32, base)
             num_ctx = NUM_PRED_CTX * cx.side_count
-            if 'adaptive' in coders:
-                blob = head + encode_res(res, ctx, cx.laser, num_ctx)
-                if best is None or len(blob) < len(best):
-                    best = blob
+            blob = head + encode_res(res, ctx, cx.laser, num_ctx) if 'adaptive' in coders else None
+            fast = None
             if 'fast' in coders:
                 # A stream of mostly zeros takes the run coder, any other the fast coder (in pieces if it is long).
                 with choices.scope('{}/{}'.format(site, mode)):
@@ -322,8 +321,21 @@ def encode_q(q: np.ndarray, cx: Context, modes=(ORDER, LASER, FIRING, ZERO), ste
                     elif fast is None:
                         fast = encode_fast(res, ctx, cx.laser, firing, num_ctx)
                         fast = None if fast is None else bytes([FAST]) + fast
-                if fast is not None and (best_fast is None or len(head) + len(fast) < len(best_fast)):
-                    best_fast = head + fast
+            return head, blob, fast
+
+    def tries(coders: tuple) -> tuple:
+        """ The smallest stream of the adaptive coder and of the faster coders over the predictors. """
+        # The predictors side by side on the threads, then the smallest streams in the order of the predictors.
+        if cx.threads is None or cx.threads.count == 1:
+            found = [streams(mode, coders) for mode in available]
+        else:
+            found = cx.threads.map(lambda mode: streams(mode, coders), available)
+        best, best_fast = None, None
+        for head, blob, fast in found:
+            if blob is not None and (best is None or len(blob) < len(best)):
+                best = blob
+            if fast is not None and (best_fast is None or len(head) + len(fast) < len(best_fast)):
+                best_fast = head + fast
         return best, best_fast
 
     best, best_fast = tries(coders)

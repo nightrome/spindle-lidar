@@ -80,6 +80,17 @@ def test_deterministic(synthetic):
     assert api.encode(config, sweep, BOUND) == api.encode(config, sweep, BOUND)
 
 
+def test_threads(synthetic):
+    """ The encoder writes the same bytes with one thread and with several (also for a file with two lidars). """
+    config, sweep = synthetic
+    assert api.encode(config, sweep, BOUND, threads=1) == api.encode(config, sweep, BOUND, threads=4)
+    two = two_lidar_sweep(config['intensity']['histogram'])
+    poses = [(np.eye(3), np.zeros(3)), (np.eye(3), np.array([0.4, 1.1, -0.3]))]
+    spindle = codec.copy_config(config, lidars=2)
+    one = codec.SpindleCodec(spindle, BOUND, poses, threads=1).encode(two['points'])
+    assert one == codec.SpindleCodec(spindle, BOUND, poses, threads=4).encode(two['points'])
+
+
 def test_bounds(synthetic):
     """ Any bound can be chosen: the error stays within it, and a larger bound gives a smaller payload. """
     config, sweep = synthetic

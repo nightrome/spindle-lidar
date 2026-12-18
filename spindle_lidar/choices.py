@@ -20,12 +20,41 @@ they are set per sweep to keep the rank correlation of the intensity.
 """
 
 import contextlib
-from typing import Dict, Optional
+import threading
+from typing import Dict, Optional, Tuple
 
 FIXED: Optional[Dict[str, str]] = None      # None: search. Else the option of every site.
 LOG: Dict[str, dict] = {}                   # Site -> {'sizes': {option: bytes} or None, 'took': option}.
 UNSEEN: Dict[str, int] = {}                 # Fixed: the sites that were not in the table, and how often.
-_scope = []
+_local = threading.local()                  # The scope of every thread (the encoder runs parts of a sweep on threads).
+_lock = threading.Lock()
+
+
+def _scope() -> list:
+    """ The scope of this thread: the parts being coded, outermost first. """
+    if not hasattr(_local, 'scope'):
+        _local.scope = []
+    return _local.scope
+
+
+def current() -> Tuple[str, ...]:
+    """ The scope of this thread, to hand to the threads that do a part of its work (see inherit()). """
+    return tuple(_scope())
+
+
+@contextlib.contextmanager
+def inherit(saved: Tuple[str, ...]):
+    """
+    Code within the scope of another thread: a thread doing a part of the work of the thread that started it.
+    :param saved: The scope of that thread (current()).
+    """
+    stack = _scope()
+    before = list(stack)
+    stack[:] = list(saved)
+    try:
+        yield
+    finally:
+        stack[:] = before
 
 
 @contextlib.contextmanager
@@ -37,11 +66,12 @@ def scope(name: Optional[str]):
     if name is None:
         yield
         return
-    _scope.append(str(name))
+    stack = _scope()
+    stack.append(str(name))
     try:
         yield
     finally:
-        _scope.pop()
+        stack.pop()
 
 
 def site(name: str) -> str:
@@ -50,7 +80,7 @@ def site(name: str) -> str:
     :param name: The name of a site.
     :return: Its full name, with the parts being coded.
     """
-    return '/'.join(_scope + [name])
+    return '/'.join(_scope() + [name])
 
 
 def fixed(name: str, default: str) -> Optional[str]:
@@ -64,7 +94,8 @@ def fixed(name: str, default: str) -> Optional[str]:
         return None
     key = site(name)
     if key not in FIXED:
-        UNSEEN[key] = UNSEEN.get(key, 0) + 1
+        with _lock:
+            UNSEEN[key] = UNSEEN.get(key, 0) + 1
         return default
     return FIXED[key]
 
@@ -76,6 +107,8 @@ def record(name: str, took: str, sizes: Optional[Dict[str, int]] = None) -> None
     :param took: The option taken.
     :param sizes: The bytes of every option tried (None: the site is picked by the most frequent option).
     """
-    LOG[site(name)] = {'sizes': None if sizes is None else {str(k): float(v) for k, v in sizes.items()},
-                       'took': str(took)}
+    key = site(name)
+    with _lock:
+        LOG[key] = {'sizes': None if sizes is None else {str(k): float(v) for k, v in sizes.items()},
+                    'took': str(took)}
 

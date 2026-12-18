@@ -148,7 +148,7 @@ def _finish(s, out):
     return out[:s[4]]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def range_tries(qr, do):
     """
     The range streams of the four choices of the encoder in one pass, each with its own coder and probabilities, so
@@ -214,7 +214,7 @@ def range_tries(qr, do):
             _finish(s2, out2) if do[2] else empty, _finish(s3, out3) if do[3] else empty)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def range_stream(qr, mask, known, best_of, row0, rows_total):
     """
     one_pass.encode_range_fast() with the faster coder.
@@ -263,7 +263,7 @@ def range_stream(qr, mask, known, best_of, row0, rows_total):
     return _finish(s, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def intensity_stream(levels, qr, num_bits, row0, rows_total):
     """
     one_pass.encode_intensity_fast() with the faster coder.
@@ -307,7 +307,7 @@ def intensity_stream(levels, qr, num_bits, row0, rows_total):
     return _finish(s, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gap_stream(mask, row0, rows_total):
     """
     coding.code_gaps() (encoding) with the faster coder.
@@ -337,7 +337,7 @@ def gap_stream(mask, row0, rows_total):
     return _finish(s, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ints_stream(values, contexts, num_contexts, signed):
     """ entropy._encode_ints() with the faster coder. """
     out = np.zeros(16 + 8 * len(values), dtype=np.uint8)
@@ -366,7 +366,7 @@ def ints_stream(values: np.ndarray, contexts: np.ndarray, num_contexts: int, sig
 MAG = 12
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def adaptive_stream(res, ctx, laser, num_ctx, num_lasers):
     """ channels._encode_adaptive(): the context is ctx x MAG + the bit length of the last residual of the laser. """
     out = np.zeros(16 + 8 * len(res), dtype=np.uint8)
@@ -383,7 +383,7 @@ def adaptive_stream(res, ctx, laser, num_ctx, num_lasers):
     return _finish(s, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def runs_stream(res, ctx, laser, num_ctx, num_lasers):
     """ channels._encode_runs(): every run of zero residuals as its length, then the nonzero residual after it. """
     n = len(res)
@@ -414,7 +414,7 @@ def runs_stream(res, ctx, laser, num_ctx, num_lasers):
 ORDER_BLOCK = kernels.ORDER_BLOCK
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def order_stream(positions, group, use_groups):
     """
     kernels.order_skips() when encoding (the order of the file as skips over the unwritten canonical positions), with the

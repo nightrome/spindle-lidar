@@ -38,7 +38,7 @@ RATE_SHIFT = mixing.RATE_SHIFT
 INIT_P16 = mixing.INIT_P16
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def firings_from_residuals(q0, d1, residuals, num_firings):
     """
     The firing azimuths from their residuals: every firing is predicted with the mean step over the last SPEED_WINDOW
@@ -60,7 +60,7 @@ def firings_from_residuals(q0, d1, residuals, num_firings):
     return q
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def firing_residuals(q):
     """ Invert firings_from_residuals(): <np.int64: K - 2> the residuals of the firings 2 to K - 1. """
     n = len(q)
@@ -72,12 +72,12 @@ def firing_residuals(q):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wrap(x):
     return (x + PI) % TWO_PI - PI
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def reconstruct_cells(cells, num_lasers, q_firing, firing_offset, q_offset, q_elev, tilt0, tilt1, has_tilt, wave,
                       has_wave, origin, offsets, qr, qel, qaz, b_r, b_t):
     """
@@ -138,7 +138,7 @@ def reconstruct_cells(cells, num_lasers, q_firing, firing_offset, q_offset, q_el
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bit_length(x):
     n = 0
     while x > 0:
@@ -147,7 +147,7 @@ def _bit_length(x):
     return n
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def intensity_grid(levels, qr, num_bits, decode, state, buf, learning_shift):
     """
     scan.code_intensity_grid() with mixing.mix_and_code() written out for its two models. The arithmetic is the same,
@@ -266,7 +266,7 @@ def canonical_cells(valid, row_order, keys, by_laser):
     return out, groups
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gather_points(xyz, intensity, ring_of_row, cells, num_lasers):
     """ np.column_stack([xyz[cells], intensity[cells], ring]).astype(np.float32) in one pass. """
     out = np.empty((len(cells), 5), dtype=np.float32)
@@ -280,7 +280,7 @@ def gather_points(xyz, intensity, ring_of_row, cells, num_lasers):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def decode_angles(data_el, data_az, qr, cells):
     """
     The corrections of the elevation and the azimuth of the cells with a return, as decode_ints_ctx() of the two
@@ -428,7 +428,7 @@ def order_skips(positions, group, use_groups, decode, state, buf):
             ctx = min(_bit_length(skip), 7)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def group_medians(values, bounds):
     """
     The median of every group of a sorted array, as np.median() of every group (the middle value, or the mean of the

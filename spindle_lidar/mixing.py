@@ -57,7 +57,7 @@ INIT_P16 = 1 << 15
 RATE_SHIFT = 4
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def encode_with(state, out, p1, bit):
     """ Encode a bit with the probability p1 (12 bits) that it is 1. """
     bound = (state[1] >> np.uint64(PROB_BITS)) * np.uint64(PROB_ONE - p1)
@@ -71,7 +71,7 @@ def encode_with(state, out, p1, bit):
         _shift_low(state, out)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def decode_with(state, data, p1):
     """ Decode a bit with the probability p1 (12 bits) that it is 1. """
     bound = (state[1] >> np.uint64(PROB_BITS)) * np.uint64(PROB_ONE - p1)
@@ -88,7 +88,7 @@ def decode_with(state, data, p1):
     return bit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mix_and_code(state, buf, decode, p16, w, st, ctx, slot, bit, learning_shift):
     """
     Code one binary decision with the mix of several models, and update the models.
@@ -126,7 +126,7 @@ def mix_and_code(state, buf, decode, p16, w, st, ctx, slot, bit, learning_shift)
     return bit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def new_models(num_models, num_contexts, num_slots):
     """ The probabilities and the weights of a mixer, all at their start values. """
     p16 = np.full((num_models, num_contexts, num_slots), INIT_P16, dtype=np.uint16)

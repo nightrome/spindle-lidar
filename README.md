@@ -28,12 +28,12 @@
   </a>
 </p>
 
-Spindle compresses the point clouds of spinning lidars, such as the lidars of nuScenes, KITTI and Waymo.
-You choose an error bound, 2 cm by default, and every decoded point lies within this distance of the original point.
-All points are kept in their original order, with their laser index, intensity and all other channels.
-A decoded sweep can therefore replace the original data, and labels that refer to points by their index stay valid.
-Spindle also works with [ROS](#ros): it compresses the lidar topic of ROS 1 and ROS 2 bags without a ROS
-installation, and two ROS 2 nodes compress and decompress a live point cloud stream.
+Spindle is a lossy codec for the point clouds of spinning lidars, such as those of nuScenes, KITTI and Waymo. It
+bounds the error of every point: at the default bound of 2 cm, each decoded point lies within 2 cm of the original.
+Spindle keeps the order of the points and all of their channels, including the laser index and the intensity, so a
+decoded sweep can stand in for the original data, and labels that refer to points by their index remain valid. The
+codec also compresses the lidar topics of ROS 1 and ROS 2 bags without a ROS installation, and two ROS 2 nodes
+compress a live point cloud stream (see [ROS](#ros)).
 
 On nuScenes the lidar data takes 6.3 GB instead of 199 GB, and a sweep decodes in 2 ms on one CPU core.
 For the geometry Spindle needs 20% fewer bits than PACE, the published codec with the fewest bits, and 33% fewer than
@@ -47,6 +47,19 @@ second, the full speed of the GPU.
 *Figure 1 of the paper.* (a) Bits per point of 13 lidars in 10 datasets at 2 cm, split into geometry, intensity and
 the other channels. The number after each bar is the compression ratio over the original data.
 (b) Geometry bits per point on nuScenes and the share of points that each codec returns. (c) Decoding time per sweep.
+
+## Contents
+- [Installation](#installation)
+- [Getting started](#getting-started)
+- [How it works](#how-it-works)
+- [Supported lidars](#supported-lidars)
+- [Comparison with other codecs](#comparison-with-other-codecs)
+- [Reproducing the paper](#reproducing-the-paper)
+- [ROS](#ros): [bags](#bags) and [ROS 2 nodes](#ros-2-nodes)
+- [123D](#123d)
+- [Tests](#tests)
+- [Citation](#citation)
+- [License](#license)
 
 ## Installation
 ```
@@ -275,7 +288,7 @@ the last column is the codec that 123D uses by default for the dataset.
 | CARLA (LEAD) | **7.3** | 13.0 | 15.1 (LAZ) |
 | Griffin | **12.0** | 19.3 | 34.8 (LAZ) |
 | KITScenes (7 lidars, Velodyne roof lidar) | **17.1** | 29.9 | 101.8 (ipc_lz4) |
-| KITScenes (7 lidars, Hesai OT128 roof lidar) | **16.6** | 26.5 | |
+| KITScenes (7 lidars, Hesai OT128 roof lidar) | **16.6** | 26.5 | 118.1 (ipc_lz4) |
 | KITTI-360 | **6.9** | 15.6 | 17.3 (LAZ) |
 | NCore | **6.5** | 10.2 | 41.2 (LAZ) |
 | nuPlan (5 lidars) | **9.1** | 25.2 | 35.2 (LAZ) |
@@ -289,9 +302,9 @@ the last column is the codec that 123D uses by default for the dataset.
 | ZOD (3 lidars) | **12.8** | 15.7 | 50.0 (LAZ) |
 
 The Spindle and kedec columns code the same sweeps, the first sweeps of 1 to 8 logs per dataset. The last column was
-measured on other sweeps of the same datasets. Where 123D picks the codec per lidar, the four raster lidars of KITScenes
-and the PandarGT of PandaSet, which do not spin, are coded on Spindle's grid or with kedec, whichever is smaller, and
-TruckDrive's Aevas stay with kedec.
+measured on other sweeps of the same datasets, except for KITScenes with the Hesai OT128 (the same sweeps). Where 123D
+picks the codec per lidar, the four raster lidars of KITScenes and the PandarGT of PandaSet, which do not spin, are
+coded on Spindle's grid or with kedec, whichever is smaller, and TruckDrive's Aevas stay with kedec.
 
 Through 123D some sweeps differ in size from the original data, because 123D changes the data and the adapter must give
 back everything that 123D stores. For example, 123D keeps the points of nuScenes within 1 m of the sensor, which the

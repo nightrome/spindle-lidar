@@ -38,7 +38,7 @@ MAX_PASSES = 6          # Passes of the search, more only while no pass meets th
 RHO_SLACK = 0.0002      # The search stops at a rank correlation between the target and the target plus this.
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_tables() -> tuple:
     """
     :return: (<np.float64: PROB_ONE> log2 of the probability of a 1, <np.float64: PROB_ONE> log2 of that of a 0), for
@@ -55,7 +55,7 @@ def log_tables() -> tuple:
 LOG_ONE, LOG_ZERO = log_tables()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rdo_contexts(qr):
     """
     The part of the context of every cell that is the same in every pass of the RDO (computed once per sweep, not once
@@ -71,7 +71,7 @@ def rdo_contexts(qr):
     return ctx
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rdo_pass(levels, qr, valid, u, rank, centre, num_levels, lam, num_bits, log_one, log_zero, count, rank_sum, fixed):
     """
     One pass of the RDO, see rdo_pass_ctx(), with the contexts of rdo_contexts().
@@ -81,7 +81,7 @@ def rdo_pass(levels, qr, valid, u, rank, centre, num_levels, lam, num_bits, log_
                         log_zero, count, rank_sum, fixed)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rdo_pass_ctx(levels, qr, ctx, valid, u, rank, centre, num_levels, lam, num_bits, log_one, log_zero, count, rank_sum,
                  fixed):
     """
@@ -219,7 +219,7 @@ def next_penalty(tried: list, target: float) -> float:
 
 
 def intensity_rdo(levels: np.ndarray, qr: np.ndarray, intensity: np.ndarray, present: np.ndarray, num_levels: int,
-                  num_bits: int, target: float, fixed: Optional[np.ndarray] = None) -> tuple:
+                  num_bits: int, target: float, fixed: Optional[np.ndarray] = None, threads=None) -> tuple:
     """
     The levels to code: a penalty on the error of the rank that keeps the rank correlation of the sweep at the target,
     found by a search that stops at a pass at most RHO_SLACK above the target or after MAX_PASSES passes. Of the passes
@@ -235,6 +235,8 @@ def intensity_rdo(levels: np.ndarray, qr: np.ndarray, intensity: np.ndarray, pre
                   exactly (bright_intensity.py). None: none. The rank correlation of the search is that of the levels
                   alone. The exact values only split ties of the top levels in the order of the original, which in
                   practice does not lower it.
+    :param threads: The threads of the encoder (laser_blocks.Threads), or None. With more than one thread, the first
+                    pass and both passes that can follow it run side by side. The search and its result are the same.
     :return: (<np.int64: K, L> the levels to code, the rank correlation of their points). The levels of the quantizer
              if even they miss the target.
     """
@@ -260,22 +262,29 @@ def intensity_rdo(levels: np.ndarray, qr: np.ndarray, intensity: np.ndarray, pre
     valid = present.astype(np.int64)
     qr = np.ascontiguousarray(qr, dtype=np.int64)
     fixed = np.zeros(levels.shape, dtype=np.int64) if fixed is None else np.ascontiguousarray(fixed, dtype=np.int64)
-    count = np.zeros(num_levels, dtype=np.int64)
-    rank_sum = np.zeros(num_levels)
     ctx = rdo_contexts(qr)
 
     def run(lam: float) -> tuple:
         out = np.ascontiguousarray(levels, dtype=np.int64).copy()
+        count = np.zeros(num_levels, dtype=np.int64)
+        rank_sum = np.zeros(num_levels)
         bits = rdo_pass_ctx(out, qr, ctx, valid, u, rank, centre, num_levels, lam, num_bits, LOG_ONE, LOG_ZERO, count,
                             rank_sum, fixed)
         return out, spearman_of_levels(count, rank_sum, rank_sq), bits
+
+    # The passes done so far, by penalty. The second penalty of the search is always the first divided or multiplied
+    # by 1.3 (next_penalty() after one pass), so with threads all three passes run at once.
+    done = {}
+    if threads is not None and threads.count > 1:
+        first = [PENALTY_START, PENALTY_START / 1.3, PENALTY_START * 1.3]
+        done.update(zip(first, threads.map(run, first)))
 
     # The rank correlation is not quite monotonic in the penalty, so of the passes that meet the target the one with
     # the fewest bits is kept.
     tried, best = [], None
     lam = PENALTY_START
     while True:
-        out, r, bits = run(lam)
+        out, r, bits = done.pop(lam) if lam in done else run(lam)
         tried.append((lam, r))
         if r >= target and (best is None or bits < best[0]):
             best = (bits, out, r)

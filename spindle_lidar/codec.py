@@ -457,11 +457,15 @@ class SpindleCodec:
         """
         bound = self.tol if bound is None else bound
         decoder = SpindleCodec(self.config, bound, self.lidar_poses, threads=self.threads)
-        decoded = decoder.decode(payload)
         ref = np.asarray(points)
         if self.parts is None and not self.grid_only and self.setup.placeholders:
-            # A grid with placeholders: the requirements hold for the points without the placeholders.
-            ref, decoded = from_grid(np.asarray(points, dtype=np.float32)), from_grid(decoded)
+            # A grid with placeholders: the requirements hold for the points without the placeholders. The points of
+            # the sweep are found while the payload decodes.
+            ref, decoded = coding.run_parts(self.threads, [lambda: from_grid(np.asarray(points, dtype=np.float32)),
+                                                           lambda: decoder.decode(payload)])
+            decoded = from_grid(decoded)
+        else:
+            decoded = decoder.decode(payload)
         if len(ref) != len(decoded):
             return 'count', '{} points, {} decoded'.format(len(ref), len(decoded))
         if len(ref) == 0:
@@ -633,7 +637,7 @@ class SpindleCodec:
         sizes, flags = dict(self.last_sizes), self.last_flags
         decoded, firing = self._decode_core(core)
         cx = channels.Context(decoded[:, 4].astype(np.int64), firing, decoded, self.tol, self.threads)
-        blobs, _ = channels.encode_extra(names, self.config.extra_specs, extra or {}, cx)
+        blobs = self._encode_extra(names, extra or {}, cx)
         version, core_flags = struct.unpack('<BB', core[:2])
         payload = struct.pack('<BB', version, core_flags | EXTRA) + pack([core[2:]] + blobs)
         self.last_sizes, self.last_flags = sizes, flags
@@ -827,7 +831,7 @@ class SpindleCodec:
             in_file, firing_file = np.empty_like(decoded), np.empty_like(firing)
             in_file[index], firing_file[index] = decoded, firing
             cx = channels.Context(in_file[:, 4].astype(np.int64), firing_file, in_file, self.tol, self.threads)
-            blobs, _ = channels.encode_extra(names, specs, extra, cx)
+            blobs = self._encode_extra(names, extra, cx)
         payload = struct.pack('<BB', FORMAT_VERSION, flags | EXTRA | TIME_ORDER) + pack(
             [core, time_blob, order_blob] + blobs)
         self.last_sizes, self.last_flags = sizes, core_flags
@@ -947,6 +951,37 @@ class SpindleCodec:
         self.last_extra = self._decode_extra(self.config.extra_channels, blobs[1:], cx)
         return points
 
+    def _encode_extra(self, names: List[str], extra: Dict[str, object], cx: channels.Context) -> List[bytes]:
+        """
+        channels.encode_extra() with the channels side by side on the threads, in the groups of _decode_extra(): the
+        context of a field of the second return is the decoded second return. Every channel gets the same stream as
+        one after the other.
+        :param names: The extra channels.
+        :param extra: The value of every channel.
+        :param cx: The context of the sweep.
+        :return: The stream of every channel, in the order of names.
+        """
+        specs = self.config.extra_specs
+        if self.threads.count == 1:
+            return channels.encode_extra(names, specs, extra, cx)[0]
+        for name in names:
+            if name not in extra:
+                raise ValueError('The sweep has no channel {}'.format(name))
+        saved = choices.current()
+        decoded, blobs = {}, {}
+
+        def one(name):
+            coder = channels.make_coder(specs[name])
+            c = channels._context_of(name, specs[name], cx, decoded)
+            with choices.inherit(saved), choices.scope(name):
+                blob = coder.encode(extra[name], c)
+            return blob, coder.decode(blob, c)      # The later channels see what the decoder sees.
+        for second in (False, True):
+            group = [name for name in names if name.startswith('return2_') == second]
+            for name, (blob, value) in zip(group, self.threads.map(one, group)):
+                blobs[name], decoded[name] = blob, value
+        return [blobs[name] for name in names]
+
     def _decode_extra(self, names: List[str], blobs: List[bytes], cx: channels.Context) -> Dict[str, object]:
         """
         channels.decode_extra() with the channels side by side on the threads: first every channel but the fields of
@@ -1044,7 +1079,7 @@ class SpindleCodec:
         return points, codec.last_firing
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def merge_order(time_, sizes):
     """
     The order of the points of several parts by (time, part, position in the part), as np.lexsort((position, part,
@@ -1073,7 +1108,7 @@ def merge_order(time_, sizes):
     return order
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tie_groups(key):
     """
     The group of every position of sorted keys: 0 for the first, one more at every change of the key.
@@ -1089,7 +1124,7 @@ def _tie_groups(key):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _is_sorted(values):
     """ Whether the values are sorted (not decreasing). """
     for i in range(1, len(values)):
@@ -1098,7 +1133,7 @@ def _is_sorted(values):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def merge_parts(times, points):
     """
     Merge the points of several parts by (time, part, position in the part), in one pass: the same order as
@@ -1580,8 +1615,11 @@ class SweepCoder(one_pass.OnePassCoder):
             # StreamCoder.encode() coded with the same coders from the same grids, so they are not coded again.
             streams = [list(blobs[4:9])]
         else:
-            streams = [laser_blocks.encode_block(grids, int(j0), int(j1), self.num_bits, int(k0), int(k1))
-                       for k0, k1 in zip(sectors[:-1], sectors[1:]) for j0, j1 in zip(bounds[:-1], bounds[1:])]
+            # The chunks are coded side by side on the threads (each on its own, the same bytes in any order).
+            chunks = [(int(k0), int(k1), int(j0), int(j1))
+                      for k0, k1 in zip(sectors[:-1], sectors[1:]) for j0, j1 in zip(bounds[:-1], bounds[1:])]
+            streams = self.threads.map(lambda c: laser_blocks.encode_block(grids, c[2], c[3], self.num_bits, c[0], c[1]),
+                                       chunks, [(c[1] - c[0]) * (c[3] - c[2]) for c in chunks])
         table = laser_blocks.write_blocks(sectors, bounds, streams)
         self.last_flags |= CHUNKS
         exact = self._exact_streams(grids, sectors, bounds)
@@ -1631,8 +1669,9 @@ class SweepCoder(one_pass.OnePassCoder):
         is_bright = (orig >= threshold) & (qr > 0)
         if np.any(value[is_bright] < v_t):
             raise RuntimeError('{}: a bright point is not at a level of the threshold'.format(self.setup.name))
-        streams = [bright.encode_chunk(value[k0:k1, j0:j1], qr[k0:k1, j0:j1], orig[k0:k1, j0:j1], threshold, v_t)
-                   for k0, k1 in zip(sectors[:-1], sectors[1:]) for j0, j1 in zip(bounds[:-1], bounds[1:])]
+        chunks = [(k0, k1, j0, j1) for k0, k1 in zip(sectors[:-1], sectors[1:]) for j0, j1 in zip(bounds[:-1], bounds[1:])]
+        streams = self.threads.map(lambda c: bright.encode_chunk(value[c[0]:c[1], c[2]:c[3]], qr[c[0]:c[1], c[2]:c[3]],
+                                                                 orig[c[0]:c[1], c[2]:c[3]], threshold, v_t), chunks)
         return bright.write_streams(threshold, streams)
 
     def _encode_order(self, firing: np.ndarray, rows: np.ndarray, xyz_dec: Optional[np.ndarray] = None) -> bytes:
@@ -1855,7 +1894,8 @@ class RdoContextCoders(one_pass.FastCoders):
             orig = codec.bright_cells(levels.shape)
             fixed = None if orig is None else present & (orig >= int(codec.exact_from))
             chosen, codec.last_rho = intensity_rdo.intensity_rdo(
-                levels, qr, intensity.reshape(levels.shape), present, int(codec.levels), num_bits, self.target, fixed)
+                levels, qr, intensity.reshape(levels.shape), present, int(codec.levels), num_bits, self.target, fixed,
+                codec.threads)
             levels[...] = chosen
 
 
@@ -2049,7 +2089,11 @@ class MultiLidar(scan.MultiLidarCoder):
         lidar_of = points[:, 4].astype(np.int64) // num_lasers
         payloads, index = [], []
         self.last_sizes, self.last_flags = {}, []
-        for i, (rot, trans) in enumerate(self.lidars):
+        saved = choices.current()
+
+        def one(i: int) -> tuple:
+            # A lidar in its own frame, coded by its own coder (the lidars side by side on the threads).
+            rot, trans = self.lidars[i]
             m = np.flatnonzero(lidar_of == i)
             local = points[m].copy()
             local[:, :3] = ((points[m, :3].astype(np.float64) - trans) @ rot).astype(np.float32)
@@ -2058,7 +2102,10 @@ class MultiLidar(scan.MultiLidarCoder):
                                 self.exact_from, self.min_levels)
             # Its own choices (choices.py): this core belongs to the payload with the order from the times only.
             codec.choice_scope = 'time_order/lidar{}'.format(i)
-            payloads.append(codec.encode(local, order=False))
+            with choices.inherit(saved):
+                return m, codec, codec.encode(local, order=False)
+        for m, codec, payload in self.threads.map(one, list(range(len(self.lidars)))):
+            payloads.append(payload)
             cell = np.asarray(codec.last_firing, dtype=np.int64) * num_lasers + np.asarray(codec.last_rows)
             index.append(m[np.argsort(cell, kind='stable')])
             self.last_flags.append(int(codec.last_flags))
