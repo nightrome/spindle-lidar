@@ -534,7 +534,8 @@ class StreamCoder(scan.ScanCoder):
             from . import kernels_encode
             coef = kernels_encode.fit_origins(grid).astype(np.float32)
         elif setup.fit_motion:
-            coef = fit_motion(grid, present, self._offsets()).astype(np.float32)
+            coef = fit_motion(grid, present, self._offsets(), choices.setting('motion_steps', 4),
+                              choices.setting('motion_sample', 30000)).astype(np.float32)
         else:
             coef = np.zeros((3, 3), dtype=np.float32)
         sensor = origins(coef.astype(np.float64), num_firings)
@@ -568,6 +569,8 @@ class StreamCoder(scan.ScanCoder):
         # choices are recorded afterwards in the calling thread, in the order of the steps.
         fix_el, fix_az = choices.fixed('elevation', 'off'), choices.fixed('azimuth', 'off')
         fix_range = choices.fixed('range', 'plain')
+        # spindle-fast: the encoder codes the streams in chunks only (SweepCoder._in_blocks()), not also here.
+        skip = bool(choices.setting('chunks_only', False)) and fix_el is not None and fix_range is not None
         threads = getattr(self, 'threads', None)
         # The order needs the decoded points only in the order by the coded azimuth: else it is a part of its own.
         order_apart = order and setup.order_mode != 'azimuth'
@@ -578,7 +581,11 @@ class StreamCoder(scan.ScanCoder):
 
         def angles() -> tuple:
             """ Steps 4 to 6 and the order: the model, the angle corrections, the fallback points, the order. """
-            self.last_model = fit_direction_model(az, el - self._wave(az), valid)
+            if choices.setting('fast_model', False):
+                # spindle-fast: the lasers fitted on a few firings (or a table of the configuration).
+                self.last_model = scan.fast_direction_model(az, el - self._wave(az), valid, setup.laser_tables)
+            else:
+                self.last_model = fit_direction_model(az, el - self._wave(az), valid)
             model_bytes = model_to_bytes(self.last_model, setup.laser_tables)
             model = model_from_bytes(model_bytes, num_firings, setup.laser_tables)
             self.coded_model = model          # For the order by the coded azimuth (scan.azimuth_order()).
@@ -588,7 +595,7 @@ class StreamCoder(scan.ScanCoder):
             args = self._angle_args(model, coef.astype(np.float64), num_firings)
             sector = sector_of_firings(num_firings, self.sectors)[1] if self.sectors > 1 else None
             qr_flat = np.ascontiguousarray(qr.ravel())
-            ctx = range_contexts(qr[valid])
+            ctx = None if skip else range_contexts(qr[valid])
             flags = 0
             streams = {}
             decoded = {}           # The decoded points of every try, reused below.
@@ -599,11 +606,16 @@ class StreamCoder(scan.ScanCoder):
                 use_el = bool(self.allowed & PREDICT_EL) and fix_el == 'on'
                 use_az = bool(self.allowed & PREDICT_AZ) and fix_az == 'on'
                 qel, qaz = np.zeros(qr.size, dtype=np.int64), np.zeros(qr.size, dtype=np.int64)
-                xyz_hat = np.zeros((num_firings * num_lasers, 3))
-                xyz_hat[cells] = angle_pass(cells, *args, qr_flat, qel, qaz, az.ravel(), el.ravel(), use_el, use_az,
-                                            False, b_r, b_t, sector)
-                el_bytes = encode_streams.ints_stream(qel[valid.ravel()], ctx, 16)
-                az_bytes = encode_streams.ints_stream(qaz[valid.ravel()], ctx, 16)
+                hat = angle_pass(cells, *args, qr_flat, qel, qaz, az.ravel(), el.ravel(), use_el, use_az, False, b_r,
+                                 b_t, sector)
+                if skip:
+                    el_bytes = az_bytes = b''
+                    xyz_hat = None              # spindle-fast: the decoded points of the cells only (hat), below.
+                else:
+                    xyz_hat = np.zeros((num_firings * num_lasers, 3))
+                    xyz_hat[cells] = hat
+                    el_bytes = encode_streams.ints_stream(qel[valid.ravel()], ctx, 16)
+                    az_bytes = encode_streams.ints_stream(qaz[valid.ravel()], ctx, 16)
                 flags |= (PREDICT_EL if use_el else 0) | (PREDICT_AZ if use_az else 0)
                 records.append(('elevation', 'on' if use_el else 'off'))
                 records.append(('azimuth', 'on' if use_az else 'off'))
@@ -636,6 +648,22 @@ class StreamCoder(scan.ScanCoder):
                 # (angle_mix() puts the points together, the values of angle_pass() in decode mode).
                 xyz_hat[cells] = angle_mix(cells, num_lasers, args[10], args[11], qr_flat, b_r, trig[int(use_el)],
                                            trig[int(use_az)])
+            if xyz_hat is None:
+                # spindle-fast: step 6 and the order from the decoded points of the cells (the same values).
+                if present_k is None:
+                    err = np.linalg.norm(hat - grid.reshape(-1, 3)[cells], axis=1)
+                else:
+                    err = np.linalg.norm(hat - grid[present_k, present_j], axis=1)
+                idx = cells[err > tol * MARGIN]
+                fallback = np.round(grid.reshape(-1, 3)[idx].astype(np.float64) / tol).astype(np.int64)
+                order_bytes = b''
+                if order and not order_apart:
+                    xyz_dec = np.zeros((num_firings * num_lasers, 3))
+                    xyz_dec[cells] = hat
+                    if len(idx) > 0:
+                        xyz_dec[idx] = fallback * tol
+                    order_bytes = self._encode_order(firing, rows, xyz_dec[cell])
+                return model_bytes, flags, qel, qaz, el_bytes, az_bytes, idx, fallback, order_bytes, records
             xyz_hat = xyz_hat.reshape(num_firings, num_lasers, 3)
 
             # Step 6: the points that are still too far off.
@@ -666,6 +694,10 @@ class StreamCoder(scan.ScanCoder):
             if fix_range is not None:
                 # Fixed per lidar (choices.py): only that combination (the plain range if it is not allowed).
                 tries = [t for t in tries if RANGE_TRIES[t] == fix_range] or tries[:1]
+                if skip:
+                    # The chunks code the streams (laser_blocks.py): only the choice is needed here.
+                    gap, best_of = tries[0]
+                    return mask, gap, best_of, b'', b'', ('range', RANGE_TRIES[tries[0]], None)
             at_once = getattr(self.coders, 'code_range_tries', None)
             tried = at_once(qr, mask, tries) if at_once is not None else None
             gap_bytes = None
@@ -699,7 +731,13 @@ class StreamCoder(scan.ScanCoder):
             levels[cell] = self.quantizer.indices(points[:, 3])
             levels = levels.reshape(num_firings, num_lasers)
             stream_of = getattr(self.coders, 'intensity_bytes', None)
-            if stream_of is not None:
+            if skip:
+                # The chunks code the stream: only the levels are needed here (moved by the intensity RDO, if on).
+                rdo = getattr(self.coders, '_rdo', None)
+                if rdo is not None:
+                    rdo(levels, qr, self.num_bits)
+                intensity_bytes = b''
+            elif stream_of is not None:
                 # The faster coder: the same bytes as code_intensity(). It may change the levels in place (RDO).
                 intensity_bytes = stream_of(levels, qr, self.num_bits)
             else:

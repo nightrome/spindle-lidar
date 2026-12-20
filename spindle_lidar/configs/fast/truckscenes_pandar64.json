@@ -1,0 +1,22 @@
+{
+ "name": "truckscenes_pandar64",
+ "source": "the best choice of the full search on many sweeps of the dataset",
+ "choices": {
+  "azimuth": "on",
+  "elevation": "on",
+  "exceptions": "1024",
+  "range": "gaps",
+  "time/q": "2/fast",
+  "time/q/0/tables": "4",
+  "time/q/1/tables": "8",
+  "time/q/2/tables": "16",
+  "time/q/5/tables": "16",
+  "time_order": "off",
+  "time_order/exceptions": "none",
+  "time_order/time/q": "2/fast",
+  "time_order/time/q/0/tables": "32",
+  "time_order/time/q/1/tables": "16",
+  "time_order/time/q/2/tables": "16",
+  "time_order/time/q/5/tables": "16"
+ }
+}

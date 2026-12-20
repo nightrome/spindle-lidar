@@ -1,0 +1,29 @@
+{
+ "name": "zod_vlp16",
+ "source": "the best choice of the full search on many sweeps of the dataset",
+ "choices": {
+  "lidar0/azimuth": "off",
+  "lidar0/elevation": "off",
+  "lidar0/range": "plain",
+  "lidar1/azimuth": "off",
+  "lidar1/elevation": "off",
+  "lidar1/range": "plain",
+  "time/q": "2/fast",
+  "time/q/0/tables": "32",
+  "time/q/1/tables": "16",
+  "time/q/2/tables": "16",
+  "time/q/5/tables": "8",
+  "time_order": "on",
+  "time_order/lidar0/azimuth": "off",
+  "time_order/lidar0/elevation": "off",
+  "time_order/lidar0/range": "plain",
+  "time_order/lidar1/azimuth": "off",
+  "time_order/lidar1/elevation": "off",
+  "time_order/lidar1/range": "plain",
+  "time_order/time/q": "2/fast",
+  "time_order/time/q/0/tables": "16",
+  "time_order/time/q/1/tables": "16",
+  "time_order/time/q/2/tables": "16",
+  "time_order/time/q/5/tables": "8"
+ }
+}

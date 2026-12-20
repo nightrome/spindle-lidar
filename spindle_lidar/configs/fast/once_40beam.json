@@ -1,0 +1,9 @@
+{
+ "name": "once_40beam",
+ "source": "the best choice of the full search on many sweeps of the dataset",
+ "choices": {
+  "azimuth": "off",
+  "elevation": "off",
+  "range": "gaps"
+ }
+}

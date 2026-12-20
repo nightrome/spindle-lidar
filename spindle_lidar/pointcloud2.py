@@ -45,9 +45,9 @@ def config_hash(config: spindle.LidarConfig) -> str:
     A hash of the content of a configuration: a cloud decodes only with the very tables that coded it, and fitting
     again under the same name gives other tables.
     :param config: The LidarConfig.
-    :return: The SHA-256 of its JSON.
+    :return: The SHA-256 of its JSON (without the section 'fast', which only the encoder reads).
     """
-    return hashlib.sha256(json.dumps(config.data, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(config.decoder_data(), sort_keys=True).encode()).hexdigest()
 
 
 def record_type(cloud) -> np.dtype:
@@ -198,12 +198,13 @@ def unpack(blob: bytes) -> tuple:
     return header, sections
 
 
-def encode_cloud(cloud, config: spindle.LidarConfig, bound: float = 0.02) -> bytes:
+def encode_cloud(cloud, config: spindle.LidarConfig, bound: float = 0.02, fast: bool = False) -> bytes:
     """
     Code a PointCloud2.
     :param cloud: The sensor_msgs/PointCloud2 message.
     :param config: The configuration of the lidar (api.load_config()).
     :param bound: The largest error of every point in meters.
+    :param fast: spindle-fast (see api.encode()).
     :return: The compressed_data of a CompressedPointCloud2 whose other attributes are those of the cloud.
     :raises ValueError: If the cloud cannot be coded with this configuration (other fields, for example).
     """
@@ -229,7 +230,7 @@ def encode_cloud(cloud, config: spindle.LidarConfig, bound: float = 0.02) -> byt
         where = where[spindle.real_cells(np.asarray(sweep['points'], dtype=np.float32))]
     kept = np.sort(where)
     dropped = np.setdiff1d(np.arange(len(original)), kept)
-    data = api.encode(config, sweep, bound)
+    data = api.encode(config, sweep, bound, fast=fast)
     sections = [('spindle', data)]
     if len(dropped):
         sections += [('dropped', packing.zstd_compress(dropped.astype('<u4').tobytes(), 10)),

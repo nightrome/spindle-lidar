@@ -88,9 +88,15 @@ def check(original: np.ndarray, data: bytes, bound: float = BOUND, exact=('ring'
         np.testing.assert_array_equal(decoded[name][~finite], original[name][~finite])
 
 
-def round_trip(message, config, bound: float = BOUND) -> tuple:
-    blob = pointcloud2.encode_cloud(message, config, bound)
+def round_trip(message, config, bound: float = BOUND, fast: bool = False) -> tuple:
+    blob = pointcloud2.encode_cloud(message, config, bound, fast)
     return blob, pointcloud2.decode_cloud(message, blob, config)
+
+
+def test_cloud_fast(config):
+    """ spindle-fast: the same rules, the same decoder. """
+    original = points(9)
+    check(original, round_trip(cloud(original), config, fast=True)[1])
 
 
 def test_cloud(config):

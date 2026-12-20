@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spindle-lidar"
-version = "1.1.1"
+version = "1.2.0"
 description = "Spindle, a lidar codec for spinning lidars: every point within a bound, in its order, with all channels."
 readme = "README.md"
 license = "Apache-2.0"
@@ -48,4 +48,4 @@ spindle = "spindle_lidar.__main__:main"
 packages = ["spindle_lidar", "spindle_lidar.configs"]
 
 [tool.setuptools.package-data]
-"spindle_lidar.configs" = ["*.json"]
+"spindle_lidar.configs" = ["*.json", "fast/*.json"]

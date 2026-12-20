@@ -1,0 +1,20 @@
+{
+ "name": "zod_vls128",
+ "source": "the best choice of the full search on many sweeps of the dataset",
+ "choices": {
+  "azimuth": "off",
+  "elevation": "off",
+  "range": "gaps",
+  "time/q": "0/fast",
+  "time/q/0/tables": "32",
+  "time/q/1/tables": "32",
+  "time/q/2/tables": "32",
+  "time/q/5/tables": "32",
+  "time_order": "off",
+  "time_order/time/q": "2/adaptive",
+  "time_order/time/q/0/tables": "32",
+  "time_order/time/q/1/tables": "32",
+  "time_order/time/q/2/tables": "32",
+  "time_order/time/q/5/tables": "32"
+ }
+}

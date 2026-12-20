@@ -25,6 +25,7 @@ from typing import Optional
 
 import numpy as np
 from numba import njit
+from . import choices
 from . import kernels_decode as kernels
 from .kernels_encode import average_ranks  # noqa: E402  (the ranks of scipy.stats.rankdata(), counted)
 from .kernels_decode import LOG16, PROB_ONE
@@ -288,7 +289,8 @@ def intensity_rdo(levels: np.ndarray, qr: np.ndarray, intensity: np.ndarray, pre
         tried.append((lam, r))
         if r >= target and (best is None or bits < best[0]):
             best = (bits, out, r)
-        if best is not None and (target <= r <= target + RHO_SLACK or len(tried) >= MAX_PASSES):
+        passes = choices.setting('rdo_passes', MAX_PASSES)     # Fewer with spindle-fast.
+        if best is not None and (target <= r <= target + RHO_SLACK or len(tried) >= passes):
             return best[1], best[2]
         if best is None and lam >= PENALTY_MAX:
             return levels, rho0

@@ -4,7 +4,7 @@
 Compress the lidar topic of ROS 1 and ROS 2 bags, without a ROS installation (needs the package rosbags).
 
     spindle bag fit <bags> --topic /points --name my_lidar       # Writes my_lidar.json from sweeps of the bags.
-    spindle bag compress <bag> <out> --topic /points --config my_lidar.json
+    spindle bag compress <bag> <out> --topic /points --config my_lidar.json [--fast]
     spindle bag decompress <compressed bag> <out>
 
 compress replaces the topic <topic> (sensor_msgs/PointCloud2) by <topic>/spindle
@@ -223,10 +223,10 @@ def _start_worker(config: dict) -> None:
     _WORKER_CONFIG = spindle.LidarConfig(config)
 
 
-def _encode_in_worker(cloud: dict, bound: float) -> tuple:
+def _encode_in_worker(cloud: dict, bound: float, fast: bool = False) -> tuple:
     """ (the blob, '') or (None, why the cloud cannot be coded). """
     try:
-        return pointcloud2.encode_cloud(types.SimpleNamespace(**cloud), _WORKER_CONFIG, bound), ''
+        return pointcloud2.encode_cloud(types.SimpleNamespace(**cloud), _WORKER_CONFIG, bound, fast), ''
     except Exception as e:         # A cloud that fails is kept as it is, and reported.
         return None, '{}: {}'.format(type(e).__name__, e) if not isinstance(e, ValueError) else str(e)
 
@@ -239,7 +239,8 @@ def _plain(message) -> dict:
                 row_step=message.row_step, is_bigendian=bool(message.is_bigendian))
 
 
-def compress(source: str, out: str, topic: str, config: str, bound: float = 0.02, workers: int = 1) -> dict:
+def compress(source: str, out: str, topic: str, config: str, bound: float = 0.02, workers: int = 1,
+             fast: bool = False) -> dict:
     """
     Compress a PointCloud2 topic of a bag.
     :param source: The bag.
@@ -248,6 +249,7 @@ def compress(source: str, out: str, topic: str, config: str, bound: float = 0.02
     :param config: The configuration file of the lidar (fit_bags()), or the name of a shipped one.
     :param bound: The largest error of every point in meters.
     :param workers: The number of processes that code.
+    :param fast: spindle-fast (see api.encode()).
     :return: {'coded': clouds, 'raw': clouds kept as they were, 'reason': of the first, 'bytes_in', 'bytes_out'}.
     """
     if not bound > 0:
@@ -301,7 +303,7 @@ def compress(source: str, out: str, topic: str, config: str, bound: float = 0.02
             for connection, timestamp, raw in reader.messages():
                 if connection.id in lidar:
                     message = reader.deserialize(raw, connection.msgtype)
-                    job = pool.submit(_encode_in_worker, _plain(message), bound)
+                    job = pool.submit(_encode_in_worker, _plain(message), bound, fast)
                     queue.append((connection, timestamp, raw, message, job))
                     pending[0] += 1
                 else:
@@ -396,6 +398,7 @@ def main(argv: Optional[list] = None) -> None:
     sub.add_argument('--topic', required=True, help='The PointCloud2 topic.')
     sub.add_argument('--config', required=True, help='The configuration of the lidar (spindle bag fit).')
     sub.add_argument('--bound', type=float, default=0.02, help='The largest error of every point in meters.')
+    sub.add_argument('--fast', action='store_true', help='spindle-fast: a few times faster, slightly larger.')
     sub.add_argument('--workers', type=int, default=max((os.cpu_count() or 2) // 2, 1), help='Processes that code.')
     sub = commands.add_parser('decompress', help='Turn a compressed bag back into a bag with PointCloud2.')
     sub.add_argument('bag', help='The compressed bag.')
@@ -408,7 +411,7 @@ def main(argv: Optional[list] = None) -> None:
             for path in fit_bags(args.bags, args.topic, args.name, args.out, args.sweeps):
                 print('Wrote {} ({} bytes)'.format(path, os.path.getsize(path)))
         elif args.command == 'compress':
-            s = compress(args.bag, args.out, args.topic, args.config, args.bound, args.workers)
+            s = compress(args.bag, args.out, args.topic, args.config, args.bound, args.workers, args.fast)
             print('Wrote {}: {} clouds coded, {:.1f} times smaller'.format(
                 args.out, s['coded'], s['bytes_in'] / max(s['bytes_out'], 1)))
             if s['raw']:

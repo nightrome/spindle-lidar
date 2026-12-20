@@ -1,0 +1,9 @@
+{
+ "name": "vod_hdl64",
+ "source": "the best choice of the full search on many sweeps of the dataset",
+ "choices": {
+  "azimuth": "on",
+  "elevation": "on",
+  "range": "gaps"
+ }
+}

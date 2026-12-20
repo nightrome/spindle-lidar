@@ -1,9 +1,16 @@
 # Changelog
 
-## 1.1.2 (not released yet)
+## 1.2.0 (December 2026)
 - A faster encoder with the same payloads: the independent steps of a sweep run side by side on the threads (the angles,
   the range and the intensity of the core, the chunks, the first passes of the intensity RDO, the extra channels and
   their predictors, the lidars of a file). `api.encode()` takes `threads` (None: all available cores, 1: one core).
+- spindle-fast, a new encoder mode: `spindle encode --fast`, `api.encode(..., fast=True)`, `spindle bag compress --fast`
+  and the parameter `fast` of the ROS 2 encoder. It codes a sweep a few times faster for a slightly larger file (see
+  [spindle-fast](README.md#spindle-fast)). The file format and the decoder are the same, so every Spindle version reads
+  these files. The choices of the encoder are fixed per lidar: in `configs/fast/` for the tested lidars, in the new
+  section `fast` of a configuration that `spindle fit` makes, else taken from the first sweep. The section `fast` does
+  not count in the size of a configuration nor in its hash in ROS messages.
+- `spindle fit` writes the choices of spindle-fast into the configuration.
 
 ## 1.1.1 (December 2026)
 - Fewer and looser dependencies: zstandard is no longer pinned to 0.25.0 but needs 0.23 or newer, and from Python 3.14

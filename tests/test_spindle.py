@@ -60,6 +60,25 @@ def test_round_trip(synthetic):
     assert hashlib.sha256(payload).hexdigest() == PAYLOAD_SHA256
 
 
+def test_fast(synthetic):
+    """ spindle-fast: the shipped choices, every rule holds (the full check of the default encoder finds nothing), the
+    payload is a little larger at most, and the decoder is the same. Without choices the first sweep gives them. """
+    config, sweep = synthetic
+    assert config.fast_choices()
+    normal = codec.SpindleCodec(config, BOUND).encode(sweep['points'])
+    fast = codec.SpindleCodec(config, BOUND, fast=True)
+    payload = fast.encode(sweep['points'])
+    assert fast.last_fallback == []
+    assert codec.SpindleCodec(config, BOUND).check(payload, sweep['points']) is None
+    assert len(payload) < 1.1 * len(normal)
+    learned = codec.SpindleCodec(codec.LidarConfig(dict(config.data)), BOUND, fast=True)
+    assert learned.fast_table is None
+    first = learned.encode(sweep['points'])
+    assert learned.fast_table and first == normal
+    other = kitti_like_sweep(config['intensity']['histogram'], seed=5)
+    check_rules(other['points'], api.decode(api.encode(config, other, BOUND, fast=True), config)['points'], BOUND)
+
+
 def test_stored_file():
     """ A Spindle file written by version 1.0.0 (payload format 5) still decodes to the same sweep. A new version of
     Spindle must keep this test as it is and add a file of every new format. """
@@ -154,6 +173,9 @@ def test_fit(synthetic, tmp_path):
     data = api.encode(new, sweep, BOUND)
     check_rules(sweep['points'], api.decode(data, new)['points'], BOUND)
     assert 8 * len(data) / len(sweep['points']) < 16
+    # fit writes the choices of spindle-fast.
+    assert new.fast_choices()
+    check_rules(sweep['points'], api.decode(api.encode(new, sweep, BOUND, fast=True), new)['points'], BOUND)
 
 
 def test_fit_pcd(synthetic, tmp_path):
@@ -199,6 +221,9 @@ def test_fit_pcd_with_time(synthetic, tmp_path):
     assert error.max() * new['extra']['time']['unit'] <= new['extra']['time']['bound']
     # The check of fit for the order by the azimuth codes the sweeps with their extra channels.
     assert fit.decodes(new, [sweep])
+    # spindle-fast codes the time without decoding the core first: the same rules hold.
+    payload = codec.SpindleCodec(new, BOUND, fast=True).encode(sweep['points'], sweep.get('column'), sweep['extra'])
+    assert codec.SpindleCodec(new, BOUND).check(payload, sweep['points'], sweep['extra']) is None
 
 
 @pytest.mark.filterwarnings('error:.*stored as it is:UserWarning')
@@ -217,6 +242,7 @@ def test_two_models_without_time(synthetic, tmp_path):
     data = api.encode(new, sweep, BOUND)
     check_rules(sweep['points'], api.decode(data, new)['points'], BOUND)
     assert 8 * len(data) / len(sweep['points']) < 16
+    check_rules(sweep['points'], api.decode(api.encode(new, sweep, BOUND, fast=True), new)['points'], BOUND)
 
 
 def test_parts_in_lidar_frames(synthetic, tmp_path):
