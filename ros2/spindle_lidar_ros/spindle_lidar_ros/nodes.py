@@ -5,7 +5,8 @@ The ROS 2 nodes of Spindle.
 
 encoder: sensor_msgs/PointCloud2 on 'points' to point_cloud_interfaces/CompressedPointCloud2 on 'points/spindle', and
 the configuration of the lidar, latched, on 'points/spindle/config'. Parameters: config (a configuration file made by
-'spindle bag fit' or 'spindle fit', required) and bound (the largest error of every point in meters, 0.02).
+'spindle bag fit' or 'spindle fit', required), bound (the largest error of every point in meters, 0.02) and fast
+(spindle-fast: many times faster, larger clouds, false).
 
 decoder: 'points/spindle' back to PointCloud2 on 'points'. It takes the configuration from 'points/spindle/config', or
 from the parameter config.
@@ -58,6 +59,7 @@ class Encoder(Node):
         super().__init__('spindle_encoder')
         path = self.declare_parameter('config', '').value
         self.bound = float(self.declare_parameter('bound', 0.02).value)
+        self.fast = bool(self.declare_parameter('fast', False).value)
         if not path:
             raise ValueError('Give the parameter config: the configuration of the lidar (spindle bag fit)')
         if not self.bound > 0:
@@ -72,7 +74,7 @@ class Encoder(Node):
 
     def encode(self, cloud: PointCloud2) -> None:
         try:
-            blob = pointcloud2.encode_cloud(cloud, self.config, self.bound)
+            blob = pointcloud2.encode_cloud(cloud, self.config, self.bound, self.fast)
         except Exception as e:      # A cloud that cannot be coded must not stop the node.
             self.get_logger().error('A cloud is not coded: {}'.format(e), throttle_duration_sec=5.0)
             return

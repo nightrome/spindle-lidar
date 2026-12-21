@@ -2,21 +2,51 @@ name: release
 
 # Build the package and upload it to PyPI with trusted publishing (no token is stored anywhere). Run it by hand on the
 # tag of a GitHub release: Actions, release, Run workflow, and choose the tag.
+# The compiled core of spindle-fast (spindle_lidar/fast_core.c) makes one wheel per platform. The core does not use the
+# Python C API, so the wheel of every platform serves every Python version from 3.10 on (abi3).
 on:
   workflow_dispatch:
 
 jobs:
+  wheels:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-13]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pypa/cibuildwheel@v2.22
+        env:
+          CIBW_BUILD: "cp310-manylinux_* cp310-win_amd64 cp310-macosx_*"
+          CIBW_ENVIRONMENT: SPINDLE_REQUIRE_FAST=1
+          CIBW_TEST_REQUIRES: pytest
+          CIBW_TEST_COMMAND: python -m pytest {project}/tests/test_spindle.py -k "fast or round_trip" -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx run build --sdist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
   pypi:
+    needs: [wheels, sdist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@v4
         with:
-          python-version: "3.12"
-      - run: pip install build twine
-      - run: python -m build
-      - run: twine check dist/*
+          path: dist
+          merge-multiple: true
+      - run: pipx run twine check dist/*
       - uses: pypa/gh-action-pypi-publish@release/v1

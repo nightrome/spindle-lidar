@@ -26,7 +26,8 @@ SweepCoder (the core codec of one lidar) and MultiLidar (several lidars of one m
 A payload is:
 - 1 byte: the version of the format.
 - 1 byte: flags (EXTRA: extra streams follow, REPEAT: see below, PARTS: lidars of several models).
-- The core payload of SweepCoder (or of MultiLidar for a car with several lidars of one model, e.g. Argoverse 2).
+- The core payload of SweepCoder (or of MultiLidar for a car with several lidars of one model, e.g. Argoverse 2). With
+  version 6 instead the core payload of spindle-fast (fast.FastCoder, for one lidar or several of one model).
 - With POSES (configuration 'lidar_poses': 'payload', for files without the poses of their lidars, ZOD's VLP-16): the
   pose of every lidar (rotation vector and translation, 6 float32) and the core payload, split with pack().
 - With PARTS (a file with lidars of several models, ZOD: one VLS-128 and two VLP-16): one Spindle payload per model,
@@ -80,8 +81,9 @@ from .entropy import decode_ints_ctx, encode_ints_ctx  # noqa: E402
 
 CONFIG_DIR = os.path.join(HERE, 'configs')
 FORMAT_VERSION = 5            # The version of the format the encoder writes.
-READABLE_VERSIONS = (1, 2, 3, 4, 5)  # The versions the decoder reads. Lower versions use fewer stream modes (1 and 2
-                                     # have no chunks, 1 to 4 no exact bright intensity), which the same decoder reads.
+READABLE_VERSIONS = (1, 2, 3, 4, 5, 6)  # The versions the decoder reads. Lower versions use fewer stream modes (1 and 2
+                                        # have no chunks, 1 to 4 no exact bright intensity), which the same decoder
+                                        # reads. 6: the core of spindle-fast (fast.py), the rest as 5.
 PART_RUNS = 1                 # The flags of the Spindle header. With PARTS: the parts are merged by a stream of runs.
 EXTRA = 2
 REPEAT = 4
@@ -105,6 +107,14 @@ BOUND_STEP = 0.98             # A sweep with a point over the bound is coded aga
 BOUND_TRIES = 4               # this often at most.
 RDO_DEFAULT = 0.983           # The intensity RDO is on by default, with this target rank correlation per sweep, a small
                               # margin above RULE_RHO.
+# spindle-fast (SpindleCodec(fast=True)): the settings of the encoder (choices.setting()) besides the fast core.
+FAST_SETTINGS = {
+    'no_rdo': True,              # No intensity RDO (the fast core picks its quantizer itself).
+    'no_check': True,            # No full decode of the payload (encode()): the fast core keeps every rule itself.
+    'no_decode': True,           # No decode of the core for the extra channels where none needs the decoded points.
+    'step_sample': 20000,        # The firing period of a time channel from a sample (channels.firing_step()).
+    'extra_quick': True,         # The extra channels: only the faster entropy coders, one number of tables.
+}
 RDO_TARGET_STEP = 0.002       # The intensity RDO of a file with several lidars: the step of the target per lidar,
 RDO_MAX_TARGET = 0.999        # and the highest target.
 
@@ -309,7 +319,7 @@ class SpindleCodec:
 
     def __init__(self, config: LidarConfig, tol: float, lidar_poses: Optional[List[tuple]] = None,
                  intensity_rdo: Optional[float] = 'default', blocks: Optional[int] = None,
-                 threads: Optional[int] = None, sectors: Optional[int] = None):
+                 threads: Optional[int] = None, sectors: Optional[int] = None, fast: bool = False):
         """
         :param config: The configuration of the lidar (or of a file with lidars of several models: section 'parts').
         :param tol: The maximum error of every point, in meters.
@@ -328,8 +338,13 @@ class SpindleCodec:
         :param sectors: The encoder: the number of sectors (runs of firings) of the geometry streams of every lidar.
                         None: laser_blocks.layout(). A chunk is a block of lasers of a sector. One block of one sector
                         holds the streams of the whole sweep.
+        :param fast: The encoder: spindle-fast, the core of fast.py, many times faster for a larger payload. The extra
+                     channels are coded as without it, without a full decode of the payload (FAST_SETTINGS). Any
+                     decoder of format version 6 reads the payload.
         """
         check_format(config)
+        self.fast = fast
+        self._fast_now = False
         missing = [c for c in config.extra_channels if 'coder' not in config.extra_specs.get(c, {})]
         if missing:
             raise NotImplementedError('No coder for the extra channels {}'.format(missing))
@@ -357,7 +372,8 @@ class SpindleCodec:
         if 'parts' in config.data:
             self.lidar_poses = lidar_poses
             self.parts = [(SpindleCodec(config.load_part(p['config']), tol, intensity_rdo=intensity_rdo, blocks=blocks,
-                                       threads=self.threads, sectors=sectors), int(p['lasers'][0]), int(p['lasers'][1]))
+                                       threads=self.threads, sectors=sectors, fast=fast), int(p['lasers'][0]),
+                           int(p['lasers'][1]))
                           for p in config['parts']]
             # A part that is one lidar of the file, coded in its frame: the index of its pose (see _encode_parts()).
             self.part_lidars = [p.get('lidar') for p in config['parts']]
@@ -391,6 +407,13 @@ class SpindleCodec:
                       channels.py).
         :return: The payload.
         """
+        if self.fast and not self._fast_now:
+            self._fast_now = True
+            try:
+                with choices.mode(None, FAST_SETTINGS):
+                    return self.encode(points, column, extra)
+            finally:
+                self._fast_now = False
         if self.grid_only:
             payload = self._encode_grid(points, extra)
             problem = self.check(payload, points, extra)
@@ -400,6 +423,10 @@ class SpindleCodec:
             return self._encode_plain(points, extra)
         saved = (self.intensity_rdo, self.min_levels, self.tol)
         rdo, floor, tol, tries = saved + (0,)
+        if choices.setting('no_rdo', False):
+            rdo = None                            # spindle-fast: no intensity RDO.
+        # spindle-fast: no full decode of every payload (the encoder already keeps every point within the bound).
+        verify = not choices.setting('no_check', False)
         base = self._base_levels()
         self.last_fallback = []
         try:
@@ -408,7 +435,7 @@ class SpindleCodec:
                 try:
                     payload = self._encode_rdo(points, column, extra)
                     sizes, flags, parts = dict(self.last_sizes), list(self.last_flags), list(self.last_parts)
-                    problem = self.check(payload, points, extra, saved[2])
+                    problem = self.check(payload, points, extra, saved[2]) if verify else None
                     self.last_sizes, self.last_flags, self.last_parts = sizes, flags, parts
                 except ImportError:
                     # A broken environment, not a sweep the grid cannot hold: fail loudly instead of storing every
@@ -635,8 +662,14 @@ class SpindleCodec:
         names = self.config.extra_channels
         core = self._encode_core(points, column)
         sizes, flags = dict(self.last_sizes), self.last_flags
-        decoded, firing = self._decode_core(core)
-        cx = channels.Context(decoded[:, 4].astype(np.int64), firing, decoded, self.tol, self.threads)
+        known = self._known_firing(points) if choices.setting('no_decode', False) else None
+        if known is not None:
+            # spindle-fast: no channel reads the decoded points, and the laser and the firing of every point are those
+            # the encoder put in the grid: the core is not decoded.
+            cx = channels.Context(points[:, 4].astype(np.int64), known, None, self.tol, self.threads)
+        else:
+            decoded, firing = self._decode_core(core)
+            cx = channels.Context(decoded[:, 4].astype(np.int64), firing, decoded, self.tol, self.threads)
         blobs = self._encode_extra(names, extra or {}, cx)
         version, core_flags = struct.unpack('<BB', core[:2])
         payload = struct.pack('<BB', version, core_flags | EXTRA) + pack([core[2:]] + blobs)
@@ -646,8 +679,32 @@ class SpindleCodec:
         self.last_sizes['extra'] = len(payload) - len(core)
         return payload
 
+    def _known_firing(self, points: np.ndarray) -> Optional[np.ndarray]:
+        """
+        The firing of every point as the decoder of the core finds it, without decoding: for one lidar without
+        placeholders or repeated firings, the firing in the grid of the encoder, where no extra channel reads the decoded
+        points (side contexts, the prediction from the range, second returns).
+        :return: <np.int64: N> the firings, or None (then the core must be decoded).
+        """
+        codec = getattr(self, '_last_core', None)
+        if self.fast and codec is not None and not isinstance(codec, SweepCoder):
+            # spindle-fast: the encoder returns the firings that the decoder finds, also for several lidars.
+            for spec in self.config.extra_specs.values():
+                if spec.get('coder') == 'return2' or spec.get('context') or spec.get('predict'):
+                    return None
+            return codec.last_firing if len(codec.last_firing) == len(points) else None
+        if (codec is None or self.config.get('lidars', 1) > 1 or self.setup.placeholders
+                or self.config['grid'].get('repeated_firings', False) or codec.last_firing is None
+                or len(codec.last_firing) != len(points)):
+            return None
+        for spec in self.config.extra_specs.values():
+            if spec.get('coder') == 'return2' or spec.get('context') or spec.get('predict'):
+                return None
+        return np.asarray(codec.last_firing, dtype=np.int64)
+
     def _encode_core(self, points: np.ndarray, column: Optional[np.ndarray] = None) -> bytes:
         """ The payload of x, y, z, intensity and laser (see encode()). """
+        self._last_core = None
         if self.config['grid']['source'] != 'column':
             column = None
         if self.config['grid'].get('repeated_firings', False):
@@ -664,7 +721,11 @@ class SpindleCodec:
             blob = struct.pack('<I', len(lens)) + encode_ints_ctx(np.diff(np.r_[0, lens]),
                                                                   np.zeros(len(lens), dtype=np.int64), 1)
             self.last_sizes['repeat'] = len(blob) + 9
-            return struct.pack('<BB', FORMAT_VERSION, REPEAT) + pack([core[2:], blob])
+            return struct.pack('<BB', core[0], REPEAT) + pack([core[2:], blob])
+        if self.fast:
+            core = self._encode_fast_core(points)
+            if core is not None:
+                return core
         flags = 0
         if self.config.get('lidars', 1) > 1:
             poses_blob = b''
@@ -681,12 +742,43 @@ class SpindleCodec:
                 core, flags = pack([poses_blob, core]), POSES
         else:
             codec, core = self._one_core(points, column, True)
+            self._last_core = codec
             self.last_flags = [int(codec.last_flags)]
         self.last_sizes = dict(codec.last_sizes)
         self.last_sizes['spindle_header'] = 2
         if flags & POSES:
             self.last_sizes['poses'] = len(poses_blob)
         return struct.pack('<BB', FORMAT_VERSION, flags) + core
+
+    def _encode_fast_core(self, points: np.ndarray) -> Optional[bytes]:
+        """
+        The payload of x, y, z, intensity and laser with the core of spindle-fast (format version 6, see fast.py).
+        :return: The payload, or None if the fast core cannot code the sweep (then the core of Spindle codes it).
+        """
+        from . import fast
+        flags, poses_blob, poses = 0, b'', None
+        if self.config.get('lidars', 1) > 1:
+            if self.poses_in_payload:
+                if not self.lidar_poses:
+                    raise ValueError('{}: the encoder needs the poses of the lidars'.format(self.config.name))
+                poses_blob = poses_to_bytes(self.lidar_poses)
+                self.lidar_poses = poses_from_bytes(poses_blob)     # The poses the decoder will read.
+            poses = self.lidar_poses
+        coder = fast.FastCoder(self.setup, self.tol, poses, self.threads, self.exact_from)
+        try:
+            core = coder.encode(points)
+        except fast.FastError as e:
+            self.last_fallback.append(str(e))
+            return None
+        self._last_core = coder
+        if poses_blob:
+            core, flags = pack([poses_blob, core]), POSES
+        self.last_flags = list(coder.last_flags)
+        self.last_sizes = dict(coder.last_sizes)
+        self.last_sizes['spindle_header'] = 2
+        if poses_blob:
+            self.last_sizes['poses'] = len(poses_blob)
+        return struct.pack('<BB', fast.FAST_VERSION, flags) + core
 
     def _one_core(self, points: np.ndarray, column: Optional[np.ndarray], order: bool) -> tuple:
         """
@@ -726,7 +818,7 @@ class SpindleCodec:
     def time_first(self) -> bool:
         """ Whether the order of a sweep may follow from its times: the file has lossless times (one lidar model). """
         spec = self.config.extra_specs.get('time', {})
-        return (self.parts is None and 'time' in self.config.extra_channels and spec.get('coder') == 'time'
+        return (self.parts is None and not self.fast and 'time' in self.config.extra_channels and spec.get('coder') == 'time'
                 and float(spec.get('bound', 0.0)) == 0.0 and not self.config['grid'].get('repeated_firings', False))
 
     def _time_order(self, laser: np.ndarray, time_: np.ndarray) -> tuple:
@@ -1067,7 +1159,14 @@ class SpindleCodec:
         if flags & POSES:
             _, (blob, core) = unpack(core)
             self.lidar_poses = poses_from_bytes(blob)
-        if self.config.get('lidars', 1) > 1:
+        if version == 6:
+            from . import fast
+            several = self.config.get('lidars', 1) > 1
+            codec = fast.FastCoder(self.setup, self.tol, self.lidar_poses if several else None, self.threads,
+                                   self.config['intensity'].get('exact_from'))
+            points = codec.decode(core)
+            self.last_flags = list(codec.last_flags)
+        elif self.config.get('lidars', 1) > 1:
             codec = MultiLidar(self.setup, self.tol, self.lidar_poses, threads=self.threads)
             points = codec.decode(core)
             self.last_flags = list(codec.last_flags)
@@ -1610,7 +1709,7 @@ class SweepCoder(one_pass.OnePassCoder):
         present = np.ones(grids['qr'].shape, dtype=bool) if self.setup.placeholders else grids['qr'] > 0
         bounds = laser_blocks.block_bounds(present, self.blocks or self._layout[0])
         sectors = coding.sector_of_firings(len(present), self.sectors)[0]
-        if len(bounds) == 2 and len(sectors) == 2 and self.reuse_streams:
+        if len(bounds) == 2 and len(sectors) == 2 and self.reuse_streams and blobs[5]:
             # One chunk, the whole grid (a nuScenes sweep): its streams are those of the whole sweep that
             # StreamCoder.encode() coded with the same coders from the same grids, so they are not coded again.
             streams = [list(blobs[4:9])]

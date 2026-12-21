@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from spindle_lidar import api, fit, packing, pointcloud2  # noqa: E402
+from spindle_lidar import api, fast, fit, packing, pointcloud2  # noqa: E402
 from synthetic import kitti_like_sweep  # noqa: E402
 
 BOUND = 0.02
@@ -88,9 +88,16 @@ def check(original: np.ndarray, data: bytes, bound: float = BOUND, exact=('ring'
         np.testing.assert_array_equal(decoded[name][~finite], original[name][~finite])
 
 
-def round_trip(message, config, bound: float = BOUND) -> tuple:
-    blob = pointcloud2.encode_cloud(message, config, bound)
+def round_trip(message, config, bound: float = BOUND, fast: bool = False) -> tuple:
+    blob = pointcloud2.encode_cloud(message, config, bound, fast)
     return blob, pointcloud2.decode_cloud(message, blob, config)
+
+
+@pytest.mark.skipif(not fast.available(), reason='spindle-fast is not built (no C compiler)')
+def test_cloud_fast(config):
+    """ spindle-fast: the same rules, the same decoder. """
+    original = points(9)
+    check(original, round_trip(cloud(original), config, fast=True)[1])
 
 
 def test_cloud(config):

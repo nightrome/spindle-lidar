@@ -4,7 +4,7 @@
 The command line of Spindle.
 
     spindle lidars                                            # The lidars with a tested configuration.
-    spindle encode <lidar> <sweep> [-o out.spdl] [--bound 0.02]
+    spindle encode <lidar> <sweep> [-o out.spdl] [--bound 0.02] [--fast]
     spindle decode <file.spdl> [-o out.npy]                   # The points x, y, z, intensity, laser as a npy file.
     spindle plot <lidar> <sweep> [-o out.png] [--bound 0.02]
     spindle fit <folders, files or glob patterns of the sweeps> --name <name>   # Writes <name>.json.
@@ -44,7 +44,7 @@ def _name(sweep: str) -> str:
 
 def _encode(args) -> None:
     config, sweep = _read(args)
-    data = api.encode(config, sweep, args.bound)
+    data = api.encode(config, sweep, args.bound, fast=args.fast)
     out = args.out or _name(args.sweep) + '.spdl'
     with open(out, 'wb') as f:
         f.write(data)
@@ -99,6 +99,9 @@ def main() -> None:
                                        'folder lidar_velodyne of a frame or the file in it).')
         sub.add_argument('--bound', type=float, default=0.02, help='The largest error of every point in meters.')
         sub.add_argument('-o', '--out', default=None, help='The output file.')
+        if name == 'encode':
+            sub.add_argument('--fast', action='store_true', help='spindle-fast: many times faster, a larger file '
+                                                                 '(Spindle 1.2 and later read it).')
     sub = commands.add_parser('decode', help='Decode a Spindle file into a npy file.')
     sub.add_argument('file', help='The Spindle file.')
     sub.add_argument('--config', default=None, help='The configuration file, if it is not a shipped one.')

@@ -24,7 +24,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install ".[datasets,plot,rosbag,test]"
+        env:
+          SPINDLE_REQUIRE_FAST: "1"     # The compiled core of spindle-fast must build on every platform.
+      # The tests import the package from this folder: the compiled core next to its sources.
+      - run: pip install setuptools && python setup.py build_ext --inplace
+        env:
+          SPINDLE_REQUIRE_FAST: "1"
       - run: python -m pytest tests -v
+        env:
+          SPINDLE_REQUIRE_FAST: "1"
 
   py123d:
     runs-on: ubuntu-latest

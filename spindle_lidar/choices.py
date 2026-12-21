@@ -21,7 +21,7 @@ they are set per sweep to keep the rank correlation of the intensity.
 
 import contextlib
 import threading
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 FIXED: Optional[Dict[str, str]] = None      # None: search. Else the option of every site.
 LOG: Dict[str, dict] = {}                   # Site -> {'sizes': {option: bytes} or None, 'took': option}.
@@ -37,24 +37,54 @@ def _scope() -> list:
     return _local.scope
 
 
-def current() -> Tuple[str, ...]:
-    """ The scope of this thread, to hand to the threads that do a part of its work (see inherit()). """
-    return tuple(_scope())
+def current() -> tuple:
+    """ The state of this thread (its scope, table and fast settings), to hand to the threads that do a part of its work
+    (see inherit()). """
+    return tuple(_scope()), getattr(_local, 'table', None), getattr(_local, 'fast', None)
 
 
 @contextlib.contextmanager
-def inherit(saved: Tuple[str, ...]):
+def inherit(saved: tuple):
     """
-    Code within the scope of another thread: a thread doing a part of the work of the thread that started it.
-    :param saved: The scope of that thread (current()).
+    Code within the state of another thread: a thread doing a part of the work of the thread that started it.
+    :param saved: The state of that thread (current()).
     """
     stack = _scope()
-    before = list(stack)
-    stack[:] = list(saved)
+    before = list(stack), getattr(_local, 'table', None), getattr(_local, 'fast', None)
+    stack[:] = list(saved[0])
+    _local.table, _local.fast = saved[1], saved[2]
     try:
         yield
     finally:
-        stack[:] = before
+        stack[:] = before[0]
+        _local.table, _local.fast = before[1], before[2]
+
+
+@contextlib.contextmanager
+def mode(table: Optional[Dict[str, str]] = None, fast: Optional[dict] = None):
+    """
+    The encoder of this thread with its choices fixed by a table and the settings of spindle-fast (api.encode(...,
+    fast=True)), for one call. Other threads keep their own (a thread of the encoder takes them with inherit()).
+    :param table: The option of every site (as FIXED), or None: search.
+    :param fast: The settings of spindle-fast (see setting()), or None: the full search.
+    """
+    before = getattr(_local, 'table', None), getattr(_local, 'fast', None)
+    _local.table, _local.fast = table, fast
+    try:
+        yield
+    finally:
+        _local.table, _local.fast = before
+
+
+def setting(name: str, default):
+    """
+    A setting of spindle-fast for this thread.
+    :param name: The name of the setting.
+    :param default: Its value in the full search.
+    :return: The value.
+    """
+    fast = getattr(_local, 'fast', None)
+    return default if fast is None else fast.get(name, default)
 
 
 @contextlib.contextmanager
@@ -90,14 +120,16 @@ def fixed(name: str, default: str) -> Optional[str]:
     :param default: Its first option, taken where the table has none.
     :return: None while searching, else the fixed option of the site.
     """
-    if FIXED is None:
+    table = getattr(_local, 'table', None)
+    table = FIXED if table is None else table
+    if table is None:
         return None
     key = site(name)
-    if key not in FIXED:
+    if key not in table:
         with _lock:
             UNSEEN[key] = UNSEEN.get(key, 0) + 1
         return default
-    return FIXED[key]
+    return table[key]
 
 
 def record(name: str, took: str, sizes: Optional[Dict[str, int]] = None) -> None:

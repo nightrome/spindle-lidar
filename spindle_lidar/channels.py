@@ -299,6 +299,16 @@ def encode_q(q: np.ndarray, cx: Context, modes=(ORDER, LASER, FIRING, ZERO), ste
         mode_f, coder_f = fix.split('/')
         available = [m for m in available if m == int(mode_f)] or available[:1]
         coders = tuple(c for c in coders if c == coder_f) or ('adaptive',)
+    elif choices.setting('extra_quick', False) and 'fast' in coders:
+        # spindle-fast: only the faster coders (the adaptive one if none can take it), and only the predictor with the
+        # smallest residuals (their bits estimated from a sample).
+        coders = ('fast',)
+        if len(available) > 1:
+            costs = []
+            for m in available:
+                res, _ = _predict(q - base, cx.laser, firing, m, step32, num_lasers, True)
+                costs.append(float(np.log2(1.0 + np.abs(res[::QUICK_SAMPLE])).sum()))
+            available = [available[int(np.argmin(costs))]]
 
     saved = choices.current()
 
@@ -522,6 +532,8 @@ def decode_q(blob: bytes, cx: Context) -> np.ndarray:
 # tables, the tables and the rANS stream (32-bit state, renormalized by 16-bit words, 11-bit probabilities).
 
 FAST = 3                   # The flag of a residual stream of the fast coder (2: the adaptive coder).
+QUICK_SAMPLE = 8           # spindle-fast: every this many residuals estimate the bits of a predictor.
+QUICK_TABLES = 4           # spindle-fast: the number of tables of the fast coder (no search).
 FAST_MARGIN = 0.05         # The fast coder is used unless it is more than this fraction larger. None: never.
 FAST_DIRECT = 16           # The residuals coded as their own symbol.
 FAST_SYMBOLS = FAST_DIRECT + 2 * 24
@@ -711,6 +723,8 @@ def _fast_tables(full: np.ndarray, sym: np.ndarray, nraw: np.ndarray) -> tuple:
     best = None
     numbers = [k for k in (1, 2, 4, 8, 16, FAST_TABLES) if k == 1 or k <= len(used)]
     fix = choices.fixed('tables', '1')
+    if fix is None and choices.setting('extra_quick', False):
+        fix = str(QUICK_TABLES)       # spindle-fast: one number of tables, not the search.
     if fix is not None:
         # Fixed per lidar (choices.py): that number of tables, or as many as there are contexts.
         numbers = [max(k for k in numbers if k <= int(fix))]
@@ -1142,15 +1156,76 @@ def _few_distinct(q, limit):
     return True
 
 
+@njit(cache=True, nogil=True)
+def _unique_few(q, limit):
+    """
+    np.unique(q, return_inverse=True) where q has at most limit distinct values, with a hash set (_few_distinct())
+    instead of a sort of all values: the distinct values are sorted, then every value finds its rank in the set.
+    :param q: <np.int64: N>. The values, N > 0.
+    :param limit: The most distinct values, >= 0.
+    :return: (the number of distinct values, or -1 if there are more than limit, <np.int64: U> the sorted distinct
+              values, <np.int64: N> the index of every value among them).
+    """
+    size = 1
+    while size < 2 * (limit + 1):
+        size *= 2
+    keys = np.zeros(size, dtype=np.int64)
+    used = np.zeros(size, dtype=np.bool_)
+    slot = np.empty(len(q), dtype=np.int64)
+    count = 0
+    for i in range(len(q)):
+        v = q[i]
+        s = (v * np.int64(-7046029254386353131)) & (size - 1)
+        while used[s] and keys[s] != v:
+            s = (s + 1) & (size - 1)
+        if not used[s]:
+            used[s] = True
+            keys[s] = v
+            count += 1
+            if count > limit:
+                return -1, q[:0].copy(), q[:0].copy()
+        slot[i] = s
+    table = np.empty(count, dtype=np.int64)
+    j = 0
+    for s in range(size):
+        if used[s]:
+            table[j] = keys[s]
+            j += 1
+    table.sort()
+    rank = np.zeros(size, dtype=np.int64)
+    for r in range(count):
+        v = table[r]
+        s = (v * np.int64(-7046029254386353131)) & (size - 1)
+        while keys[s] != v:
+            s = (s + 1) & (size - 1)
+        rank[s] = r
+    index = np.empty(len(q), dtype=np.int64)
+    for i in range(len(q)):
+        index[i] = rank[slot[i]]
+    return count, table, index
+
+
 def firing_step(q: np.ndarray, cx: Context) -> float:
-    """ The median change of q per firing between two points of the same laser (the firing period of a time). """
+    """
+    The median change of q per firing between two points of the same laser (the firing period of a time). The stream
+    stores it, so the encoder may find it from a sample (spindle-fast: evenly spaced pairs, at most the setting
+    'step_sample').
+    """
     if cx.firing is None or len(q) < 2:
         return 0.0
     # By laser, then by index: np.lexsort((np.arange(len(q)), cx.laser)), as one stable sort by counting.
     order = laser_order(cx)
-    same = cx.laser[order][1:] == cx.laser[order][:-1]
-    df = np.diff(cx.firing[order])[same]
-    dq = np.diff(q[order])[same]
+    sample = choices.setting('step_sample', None)
+    if sample is not None and len(order) - 1 > sample:
+        first = np.linspace(0, len(order) - 2, sample).astype(np.int64)
+        a, b = order[first], order[first + 1]
+        same = cx.laser[a] == cx.laser[b]
+        df = (cx.firing[b] - cx.firing[a])[same]
+        dq = (q[b] - q[a])[same]
+    else:
+        same = cx.laser[order][1:] == cx.laser[order][:-1]
+        df = np.diff(cx.firing[order])[same]
+        dq = np.diff(q[order])[same]
     ok = df != 0
     return float(np.median(dq[ok] / df[ok])) if ok.any() else 0.0
 
@@ -1319,8 +1394,11 @@ class TimeCoder:
         v = np.asarray(values).astype(np.int64)
         q = np.floor_divide(v + self.b, self.step)
         # The table only pays with few distinct times. They are counted first, so np.unique only runs where it pays.
-        few = len(q) > 0 and _few_distinct(np.ascontiguousarray(q, dtype=np.int64), len(q) // 8)
-        table, index = np.unique(q, return_inverse=True) if few else (q[:0], None)
+        table, index = (q[:0], None)
+        if len(q) > 0:
+            found = _unique_few(np.ascontiguousarray(q, dtype=np.int64), len(q) // 8)
+            if found[0] >= 0:
+                table, index = found[1], found[2]
         possible = 0 < len(table) <= len(q) // 8
         # Fixed per lidar (choices.py): the table or not, where the sweep allows one.
         fix = choices.fixed('table', 'off') if possible else None
@@ -1509,7 +1587,7 @@ class PoseCoder:
         firing = cx.firing if cx.firing is not None else np.arange(len(v))
         turn = 2 * np.pi * firing / (firing.max() + 1)
         shift = np.zeros(int(cx.laser.max()) + 1)       # The time offset of every laser, as an angle of the turn.
-        for _ in range(3):
+        for _ in range(choices.setting('pose_iterations', 3)):
             # The time of a pose is the mean of the firings of its points, each moved by the offset of its laser. The
             # offset of a laser is the mean difference between the times of its poses and its firings.
             z = np.exp(1j * (turn + shift[cx.laser]))
