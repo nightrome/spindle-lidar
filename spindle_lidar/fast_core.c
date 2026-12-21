@@ -7,7 +7,7 @@
 // - Every point gets its firing and is written in the frame of the direction of its laser at that firing: the range
 //   along it and two offsets across it, each quantized with a fixed step. The three axes are orthonormal, so the error
 //   of a point is at most sqrt((dr/2)^2 + 2 (s/2)^2) < tol, with a margin for the rounding of the decoded point to
-//   float32. Points farther than FAR are checked with the arithmetic of the decoder.
+//   float32. Points farther than FAR_SUM are checked with the arithmetic of the decoder.
 // - The firing comes from the azimuth of the point (files stored laser by laser, mode 0) or from the order of the
 //   lasers (files stored firing by firing, mode 1: a new firing starts where a laser repeats).
 // - The integers are predicted from the previous point of the same laser, mapped to symbols plus raw bits, and coded
@@ -29,7 +29,10 @@
 #endif
 #ifdef _MSC_VER
 #include <intrin.h>
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#undef near
+#undef far
 #endif
 
 // What differs between the compilers.
@@ -42,6 +45,7 @@
 #define UNLIKELY(x) (x)
 #define RINT(x) rint(x)
 #define RINTF(x) rintf(x)
+#define SF_SIMD         // The OpenMP 2.0 of MSVC has no simd, and wants the loop variable of a parallel for declared before.
 static inline int clz64(uint64_t u) { unsigned long i; _BitScanReverse64(&i, u); return 63 - (int)i; }
 #else
 #define SF_API __attribute__((visibility("default")))
@@ -49,6 +53,7 @@ static inline int clz64(uint64_t u) { unsigned long i; _BitScanReverse64(&i, u);
 #define UNLIKELY(x) __builtin_expect((x), 0)
 #define RINT(x) __builtin_rint(x)
 #define RINTF(x) __builtin_rintf(x)
+#define SF_SIMD _Pragma("omp simd")
 static inline int clz64(uint64_t u) { return __builtin_clzll(u); }
 #endif
 
@@ -379,9 +384,9 @@ static int field_of(int ctx) {
            ctx < CTX_INT ? 5 : 6;
 }
 
-#define FAR 500.0        // Points farther than this (sum of the absolute coordinates, in meters) are checked.
+#define FAR_SUM 500.0        // Points farther than this (sum of the absolute coordinates, in meters) are checked.
 #define RULE_RHO 0.98     // The rule of Spindle on the intensity: the smallest rank correlation.
-#define NEAR 1.0         // Points nearer than this (in meters) are coded with their own state (nuScenes placeholders).
+#define NEAR_DIST 1.0         // Points nearer than this (in meters) are coded with their own state (nuScenes placeholders).
 
 #define PUT(field, value, ctx) do { int nb_ = 0; uint64_t b_ = 0; int s_ = sym_of(value, &nb_, &b_); \
         codes[nc++] = (Code)(s_ | ((ctx) << 8)); count[ctx][s_]++; \
@@ -413,13 +418,13 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
     enum { BLK = 256 };
     int32_t J[BLK], FCTX[BLK]; uint8_t NEARV[BLK], FARV[BLK], FNEW[BLK]; uint16_t LEV[BLK];
     double FD[BLK], CF[BLK], SF[BLK], QRD[BLK], VA[BLK], VB[BLK], BUD[BLK]; int64_t FRES[BLK], FQ[BLK];
-    const double two_near = NEAR * NEAR;
+    const double two_near = NEAR_DIST * NEAR_DIST;
     for (int64_t b0 = c->begin; b0 < c->end; b0 += BLK) {
         int nbk = (int)(c->end - b0 < BLK ? c->end - b0 : BLK);
         const float *SF_RESTRICT blk = pts + 5 * b0;
         for (int k = 0; k < nbk; k++) J[k] = (int)blk[5 * k + 4];
         // 1. The firings (mode 1): a new firing where a laser repeats, its azimuth from its first point farther than
-        // NEAR (looking ahead in the firing).
+        // NEAR_DIST (looking ahead in the firing).
         if (mode) {
             for (int k = 0; k < nbk; k++) {
                 int j = J[k];
@@ -452,17 +457,17 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
             float fv = RINTF(p[3]); fv = fv < 0 ? 0 : (fv > 255 ? 255 : fv);
             LEV[k] = level_of[(int)fv];
         }
-        #pragma omp simd
+        SF_SIMD
         for (int k = 0; k < nbk; k++) {
             int j = J[k];
             double x = (double)PX[k] - ls->ox[j], y = (double)PY[k] - ls->oy[j], z = (double)PZ[k] - ls->oz[j];
             X[k] = x; Y[k] = y; Z[k] = z;
             NEARV[k] = near_flag && x * x + y * y + z * z < two_near;
-            FARV[k] = fabsf(PX[k]) + fabsf(PY[k]) + fabsf(PZ[k]) > (float)FAR;
+            FARV[k] = fabsf(PX[k]) + fabsf(PY[k]) + fabsf(PZ[k]) > (float)FAR_SUM;
         }
         if (!mode) {
             const double lo = (double)lut->lo, span = (double)(lut->hi - lut->lo);
-            #pragma omp simd
+            SF_SIMD
             for (int k = 0; k < nbk; k++) {
                 int j = J[k];
                 double f = RINT(wrap(fast_atan2(Y[k], X[k]) - ls->off[j] - az0) * inv);
@@ -472,7 +477,7 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
                 FD[k] = f; CF[k] = lut->c[idx]; SF[k] = lut->s[idx];
             }
         }
-        #pragma omp simd
+        SF_SIMD
         for (int k = 0; k < nbk; k++) {
             int j = J[k];
             double cf = CF[k], sf = SF[k], co = ls->co[j], so = ls->so[j];
@@ -496,8 +501,8 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
             int64_t vl = (int64_t)j - succ[prev_laser];
             const LaserState *se_ = &st[0][succ[prev_laser]];
             int hctx = CTX_HEAD + hit + 2 * (se_->ra != 0) + 4 * (se_->rb != 0);
-            int near = NEARV[k];
-            LaserState *sj = &st[near][j];
+            int is_near = NEARV[k];
+            LaserState *sj = &st[is_near][j];
             int64_t f = (int64_t)FD[k], jump = sj->seen ? f - sj->f : f;
             if (mode && FNEW[k]) fdev = 0;
             // The offsets across the ray take their prediction where the point stays within the bound (a residual of
@@ -514,7 +519,7 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
             int take_a = c1 | c2, take_b = c1 | ((!c2) & c3);
             qa = take_a ? pa : qa; qb = take_b ? pb : qb;
             // The bound holds by construction (the steps), up to the rounding of the decoded point to float32, which
-            // the margin of the steps covers for points within FAR meters. Farther points are checked.
+            // the margin of the steps covers for points within FAR_SUM meters. Farther points are checked.
             if (UNLIKELY(FARV[k])) {
                 const float *p = blk + 5 * k;
                 double u[3], ta[3], tb[3];
@@ -527,15 +532,15 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
                 misses += e2 > tol2;
             }
             int rctx;
-            int64_t rr = qr - (near ? sj->qr : predict_range(ls, &im, j, f, sj, &rctx, options & 1));
-            if (near) rctx = 7;
+            int64_t rr = qr - (is_near ? sj->qr : predict_range(ls, &im, j, f, sj, &rctx, options & 1));
+            if (is_near) rctx = 7;
             int64_t ra = qa - pa, rb = qb - pb;
             PUT(0, (uint64_t)((vl != 0) | (ra != 0) << 1 | (rb != 0) << 2), hctx);
             if (vl) PUT(0, zigzag(vl) - 1, CTX_LASER + hit);
             hit = vl == 0; succ[prev_laser] = j; prev_laser = j;
             if (near_flag) {
-                PUT(1, (uint64_t)near, CTX_EMPTY + near_prev[j]);
-                near_prev[j] = near;
+                PUT(1, (uint64_t)is_near, CTX_EMPTY + near_prev[j]);
+                near_prev[j] = is_near;
             }
             if (mode) {
                 if (FNEW[k]) PUT(2, zigzag(FRES[k]), FCTX[k]);
@@ -543,7 +548,7 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
                 PUT(2, zigzag(jump - sj->jump), jump_ctx(sj));
             }
             PUT(3, zigzag(rr), CTX_RANGE + rctx);
-            if (!near) image_put(&im, j, f, qr);
+            if (!is_near) image_put(&im, j, f, qr);
             if (ra) PUT(4, zigzag(ra) - 1, CTX_A + clsc(sj->ra, 5));
             if (mode && ratio > 0) fdev = ((double)qa - (double)sj->qa * ratio) * inv_qr;
             if (rb) PUT(5, zigzag(rb) - 1, CTX_B + clsc(sj->rb, 5));
@@ -552,7 +557,7 @@ static void chunk_symbols(Chunk *c, const float *SF_RESTRICT pts, const Lasers *
             if (firing_out) firing_out[b0 + k] = firing_out_of(mode, f, mode ? FQ[k] : 0, q0, qs);
             int lev = LEV[k];
             LaserState *si = &st[0][j];
-            int second = mode ? lclass(plev, lshift, 3) : (near ? 0 : (qr < r10 ? 0 : qr < r20 ? 1 : qr < r40 ? 2 : 3));
+            int second = mode ? lclass(plev, lshift, 3) : (is_near ? 0 : (qr < r10 ? 0 : qr < r20 ? 1 : qr < r40 ? 2 : 3));
             PUT(6, (uint64_t)lev, CTX_INT + 4 * lclass(si->lev, lshift16, 15) + second);
             si->lev = lev; plev = lev;
         }
@@ -675,7 +680,7 @@ SF_API int64_t sf_encode(const float *pts, int64_t n, int32_t L, const double *e
         int j = (int)p[4];
         if (near_flag) {
             double x = (double)p[0] - ls.ox[j], y = (double)p[1] - ls.oy[j], z = (double)p[2] - ls.oz[j];
-            if (x * x + y * y + z * z < NEAR * NEAR) continue;
+            if (x * x + y * y + z * z < NEAR_DIST * NEAR_DIST) continue;
         }
         int iv = (int)RINTF(p[3]); iv = iv < 0 ? 0 : (iv > 255 ? 255 : iv);
         hist[iv]++;
@@ -686,7 +691,6 @@ SF_API int64_t sf_encode(const float *pts, int64_t n, int32_t L, const double *e
         for (int t = 0; t < num_quant; t++)
             if (rank_correlation(hist, level_of_all + 256 * t, levels_all[t]) >= RULE_RHO) { quant = t; break; }
     const uint16_t *level_of = level_of_all + 256 * quant;
-    int levels = levels_all[quant];
     options = (options & 255) | (quant << 8);
     // The classes of the levels for the contexts come from the levels below the exact intensity (ctx_levels_all): the
     // exact levels above them share the top class.
@@ -741,8 +745,9 @@ SF_API int64_t sf_encode(const float *pts, int64_t n, int32_t L, const double *e
     }
     int64_t q0 = rnd(az0 / ANGLE_RES), qs = rnd(step / ANGLE_RES);
     if (qs < 1) qs = 1;
+    int c;
     #pragma omp parallel for num_threads(threads) schedule(static, 1)
-    for (int c = 0; c < chunks; c++)
+    for (c = 0; c < chunks; c++)
         chunk_symbols(&ch[c], pts, &ls, &lut, az0, step, dr, s, tol, lshift | (lshift16 << 8), level_of, near_flag, mode,
                       options, q0, qs, firing_out);
     lut_free(&lut);
@@ -751,13 +756,13 @@ SF_API int64_t sf_encode(const float *pts, int64_t n, int32_t L, const double *e
     // The tables, from the counts of all chunks.
     uint32_t count[NUM_CTX][ALPHABET];
     memcpy(count, ch[0].count, sizeof(count));
-    for (int c = 1; c < chunks; c++)
+    for (c = 1; c < chunks; c++)
         for (int k = 0; k < NUM_CTX; k++) for (int sy = 0; sy < ALPHABET; sy++) count[k][sy] += ch[c].count[k][sy];
     uint16_t freq[NUM_CTX][ALPHABET];
     EncSym (*es)[ALPHABET] = malloc(sizeof(EncSym) * NUM_CTX * ALPHABET);
     int64_t pos = HEADER;
     memcpy(out + pos, delta, 2 * (size_t)L); pos += 2 * L;
-    for (int c = 0; c < NUM_CTX; c++) {
+    for (c = 0; c < NUM_CTX; c++) {
         normalize(count[c], freq[c]);
         uint32_t acc = 0;
         uint8_t mask[12] = {0};
@@ -772,7 +777,7 @@ SF_API int64_t sf_encode(const float *pts, int64_t n, int32_t L, const double *e
     double t3 = now_ms();
 
     #pragma omp parallel for num_threads(threads) schedule(static, 1)
-    for (int c = 0; c < chunks; c++) chunk_rans(&ch[c], (const EncSym (*)[ALPHABET])es);
+    for (c = 0; c < chunks; c++) chunk_rans(&ch[c], (const EncSym (*)[ALPHABET])es);
     double t4 = now_ms();
 
     // The chunk directory (points, rANS words, raw bytes), then the chunks.
@@ -879,9 +884,9 @@ static int chunk_decode(const uint8_t *data, int64_t nw, int64_t nraw, int64_t b
             if (j64 < 0 || j64 >= L || bad) { bad = 1; break; }
             int j = (int)j64;
             hit = vl == 0; succ[prev_laser] = j; prev_laser = j;
-            int near = 0;
-            if (near_flag) { DECODE(CTX_EMPTY + near_prev[j], near); near_prev[j] = near; }
-            LaserState *sj = &st[near][j];
+            int is_near = 0;
+            if (near_flag) { DECODE(CTX_EMPTY + near_prev[j], is_near); near_prev[j] = is_near; }
+            LaserState *sj = &st[is_near][j];
             int64_t f, jump;
             if (mode) {
                 if (fr.count < 0 || firing_has(&fr, j)) {
@@ -902,11 +907,11 @@ static int chunk_decode(const uint8_t *data, int64_t nw, int64_t nraw, int64_t b
                 CF[t] = lut->c[idx]; SF[t] = lut->s[idx];
             }
             int rctx;
-            int64_t pr = near ? sj->qr : predict_range(ls, &im, j, f, sj, &rctx, options & 1);
-            if (near) rctx = 7;
+            int64_t pr = is_near ? sj->qr : predict_range(ls, &im, j, f, sj, &rctx, options & 1);
+            if (is_near) rctx = 7;
             VALUE(CTX_RANGE + rctx, v);
             int64_t rr = unzigzag(v), qr = pr + rr;
-            if (!near) image_put(&im, j, f, qr);
+            if (!is_near) image_put(&im, j, f, qr);
             double ratio = ratio_of(sj, qr), inv_qr = qr > 0 ? 1.0 / (double)qr : 0.0;
             int64_t ra = 0;
             if (head & 2) { VALUE(CTX_A + clsc(sj->ra, 5), v); ra = unzigzag(v + 1); }
@@ -924,7 +929,7 @@ static int chunk_decode(const uint8_t *data, int64_t nw, int64_t nraw, int64_t b
             sj->f = f; sj->qr = qr; sj->qa = qa; sj->qb = qb; sj->jump = jump; sj->inv = inv_qr;
             sj->rr = rr; sj->ra = ra; sj->rb = rb; sj->seen = 1;
             LaserState *si = &st[0][j];
-            int second = mode ? lclass(plev, lshift, 3) : (near ? 0 : (qr < r10 ? 0 : qr < r20 ? 1 : qr < r40 ? 2 : 3));
+            int second = mode ? lclass(plev, lshift, 3) : (is_near ? 0 : (qr < r10 ? 0 : qr < r20 ? 1 : qr < r40 ? 2 : 3));
             VALUE(CTX_INT + 4 * lclass(si->lev, lshift16, 15) + second, v);
             if (v >= (uint64_t)levels) { bad = 1; break; }
             int lev = (int)v;
@@ -1014,9 +1019,9 @@ SF_API int64_t sf_decode(const uint8_t *in, int64_t len, int32_t L_expected, con
     int64_t q0 = rnd(az0 / ANGLE_RES), qs = rnd(step / ANGLE_RES);
     if (qs < 1) qs = 1;
     if (threads < 1) threads = 1;
-    int err = 0;
+    int err = 0, c;
     #pragma omp parallel for num_threads(threads) schedule(static, 1) reduction(|:err)
-    for (int c = 0; c < (int)chunks; c++)
+    for (c = 0; c < (int)chunks; c++)
         err |= chunk_decode(in + start[c], dir[c][1], dir[c][2], begin[c], dir[c][0], slot, &ls, &lut, step, dr, s,
                             lshift | (lshift16 << 8), levels, level_value, near_flag, (int)mode, (int)options, q0, qs,
                             pts, firing_out);
