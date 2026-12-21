@@ -58,6 +58,7 @@ the other channels. The number after each bar is the compression ratio over the 
 - [ROS](#ros): [bags](#bags) and [ROS 2 nodes](#ros-2-nodes)
 - [123D](#123d)
 - [Tests](#tests)
+- [Changelog](#changelog)
 - [Citation](#citation)
 - [License](#license)
 
@@ -118,8 +119,11 @@ The table compares both on 20 sweeps of every lidar at a bound of 2 cm, on one d
 in ms per sweep: Spindle on one thread (its encoder includes the check of its own output), spindle-fast on one and on
 four threads. Both keep every rule on every sweep. spindle-fast needs 2% to 70% more bits and encodes 6 to 40 times
 faster on one thread. Where a lidar has many extra channels (Waymo, KITScenes), they take most of its time.
+These 20 sweeps are not the sweeps of the paper, so the numbers of Spindle here differ a little from those in
+[Supported lidars](#supported-lidars) and in the paper (nuScenes: 4.92 instead of 5.04 bits per point, and 2.5 instead
+of 2 ms to decode on the 300 keyframes of the paper).
 
-| Lidar | Spindle bits/point | Spindle encode / decode | spindle-fast bits/point | 1 thread: encode / decode | 4 threads: encode / decode |
+| Lidar | Spindle bits/point | Spindle encode / decode | Spindle-fast bits/point | Spindle-fast 1 thread: encode / decode | Spindle-fast 4 threads: encode / decode |
 |---|---|---|---|---|---|
 | nuScenes (HDL-32E) | 4.92 | 41 / 2.5 | 8.37 | 4.6 / 2.6 | 4.6 / 2.7 |
 | KITTI (HDL-64E) | 7.35 | 308 / 15.8 | 7.51 | 7.4 / 4.9 | 3.8 / 2.5 |
@@ -359,6 +363,15 @@ python -m pytest tests
 ```
 The tests use synthetic sweeps and need no data. They run on Linux, Windows and macOS for every push. To test on a
 dataset, set `SPINDLE_DATA_<CONFIGURATION>` to its folder, e.g. `SPINDLE_DATA_KITTI_HDL64E=/data/kitti/dataset/sequences`.
+
+## Changelog
+The full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+- 1.2.0: a faster encoder with the same payloads (threads), and [spindle-fast](#spindle-fast), a second codec in C
+  that codes a sweep many times faster for a larger file.
+- 1.1.1: ROS 1 and ROS 2 bags and nodes, every dataset of 123D, looser dependencies, and fixes from outside PRs.
+- 1.1.0: `spindle fit` handles more ways of storing the time and float fields of the points.
+- 1.0.1: the README with the figures of the paper.
+- 1.0.0: the first release, with the code of the paper.
 
 ## Citation
 Please use the following citation when referencing Spindle:
