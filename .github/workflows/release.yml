@@ -6,20 +6,29 @@ name: release
 # Python C API, so the wheel of every platform serves every Python version from 3.10 on (abi3).
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload to PyPI (off: only build and test the wheels)"
+        type: boolean
+        default: true
 
 jobs:
   wheels:
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-13]
+        # No macos-13: GitHub has no runners for it any more. Intel Macs install from the source package.
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v2.22
         env:
-          CIBW_BUILD: "cp310-manylinux_* cp310-win_amd64 cp310-macosx_*"
+          CIBW_BUILD: "cp310-manylinux_x86_64 cp310-manylinux_aarch64 cp310-win_amd64 cp310-macosx_arm64"
           CIBW_ENVIRONMENT: SPINDLE_REQUIRE_FAST=1
+          # The tests install numba, which has wheels for manylinux_2_28 only (not for manylinux2014).
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_TEST_REQUIRES: pytest
           CIBW_TEST_COMMAND: python -m pytest {project}/tests/test_spindle.py -k "fast or round_trip" -v
       - uses: actions/upload-artifact@v4
@@ -39,6 +48,7 @@ jobs:
 
   pypi:
     needs: [wheels, sdist]
+    if: ${{ inputs.publish }}
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
