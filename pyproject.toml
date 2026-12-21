@@ -48,4 +48,4 @@ spindle = "spindle_lidar.__main__:main"
 packages = ["spindle_lidar", "spindle_lidar.configs"]
 
 [tool.setuptools.package-data]
-"spindle_lidar.configs" = ["*.json", "fast/*.json"]
+"spindle_lidar.configs" = ["*.json"]

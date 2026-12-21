@@ -10,7 +10,7 @@ and the code disagree, the code is right. All function names below are relative 
 - [The payload header](#the-payload-header)
 - [The container and other building blocks](#the-container-and-other-building-blocks)
 - [The payload of one lidar](#the-payload-of-one-lidar)
-- [Payload variants](#payload-variants)
+- [Payload variants](#payload-variants) ([The core of spindle-fast](#the-core-of-spindle-fast))
 - [The configuration](#the-configuration)
 - [Versions](#versions)
 
@@ -94,7 +94,9 @@ The adapter still reads blobs that start with `SPDL`, as it wrote them before ve
 
 ## The payload header
 Every payload starts with two bytes: the version of the format (uint8) and the flags (uint8). The encoder writes the
-version 5 (`codec.FORMAT_VERSION`). The decoder reads the versions 1 to 5 (see [Versions](#versions)).
+version 5 (`codec.FORMAT_VERSION`), and spindle-fast writes the version 6, whose core payload is that of
+[The core of spindle-fast](#the-core-of-spindle-fast). The decoder reads the versions 1 to 6 (see
+[Versions](#versions)).
 
 | Flag | Name | Meaning |
 |---|---|---|
@@ -624,6 +626,62 @@ file). A channel is stored by `codec.dump_value()`: the byte `A` and an array in
 pickled objects), or for a dictionary of arrays (the second return) the byte `D` and
 `pack(JSON list of the names, the value of every name stored the same way)`.
 
+### The core of spindle-fast
+A payload of version 6 (written by `api.encode(..., fast=True)`, see `fast.py`) has the same header, flags and variants
+as version 5, but its core payload (the first blob with `EXTRA`, the blob after the poses with `POSES`, the first blob
+with `REPEAT`) is that of `fast.FastCoder`. With `PARTS` every part is a payload of its own, of version 5 or 6.
+
+For one lidar the core payload is one stream of `fast_core.c`. Where the grid has placeholders (`grid.source` is
+`placeholders`, nuScenes), 10 float64 come first: the coefficients of the trajectory of the sensor of
+`direction.fit_origins()` (rows c0, c1, c2 for x, y, z), then a distance d. The decoder moves every point nearer than d
+to the origin of its laser to the position of the sensor at its firing (the point's index divided by 32, see `direction.origins()`),
+so the placeholders come back where they were. For several lidars of one model the core payload is
+
+```
+pack(pack(bound, lidars, lengths), stream of lidar 0, ..., stream of lidar n - 1)
+```
+
+where `bound` is the bound in meters (float64), and `lidars` and `lengths` are `encode_ints()` of the lidar and the
+number of points of every run of points of one lidar in the order of the file. Lidar i is coded in its own frame (the points of the file
+moved by the inverse of its pose, then rounded to float32), and the decoder moves its points back as in
+[Several lidars of one model](#several-lidars-of-one-model): in float64, rounded to float32 once, its laser indices
+plus `i L`, where L is the largest laser index of the configuration plus 1.
+
+A stream (`sf_encode()` and `sf_decode()` in `fast_core.c`) is, in little endian:
+
+| Bytes | Type | Content |
+|---|---|---|
+| 4 | | `SF1` and the version 1. |
+| 8 | int64 | n, the number of points. |
+| 8 | int64 | The number of chunks, 1 to 64. |
+| 40 | 5 float64 | The bound, the step between firings (radians), the azimuth of firing 0, the step of the range dr and the step s across the ray. |
+| 8 | int64 | The mode: 0 for a file stored laser by laser, 1 for one stored firing by firing. |
+| 8 | int64 | The options: bit 0 the range image predictor, bits 8 and up the index of the intensity quantizer. |
+| 4 | int32 | L, the number of laser indices. |
+| 4 | int32 | 1 if the file has placeholders (nuScenes), else 0. |
+| 2 L | int16 | The correction of the elevation of every laser, in units of 1e-5 rad. |
+| | | 99 tables: a 12-byte mask of the 96 symbols that occur, then a uint16 frequency of each, which sum to 4096. |
+| 24 per chunk | 3 int64 | The number of points, of 32-bit rANS words and of bytes of raw bits of every chunk. |
+| | | Every chunk: its rANS words (uint32), then its raw bits (read in uint32 words, least significant bit first). |
+
+The lasers come from the configuration: the elevation and the azimuth offset of every laser (the median of the laser
+tables), the height of its origin, the elevation wave (KITTI) and the neighbours in elevation. The intensity quantizers
+are those of the configuration with its number of levels, doubled up to 256 (`fast.Tables`). Every intensity from
+`intensity.exact_from` on gets a level of its own after these (`fast.exact_above()`), so it is decoded exactly. The
+contexts of the levels use the number of levels below `exact_from`, and all exact levels share the top class. Every chunk is decoded on
+its own, point by point, with two interleaved rANS states (the symbol k of the chunk uses state k mod 2). A value is a
+symbol (0 to 95) with raw bits: below 16 the value itself, else its bit length and the bit below the top one, then the
+rest as raw bits. Per point the stream holds, in this order: a head symbol (whether the laser is the usual successor of
+the previous laser, whether the offsets a and b differ from their prediction), the laser where it is not the
+successor, the placeholder flag (only with placeholders), the firing (mode 0: the jump of the firing of the laser; mode
+1: the azimuth of a new firing in steps of 1e-5 rad, where a laser repeats), the range residual, the residuals of a and
+b where they are not zero, and the intensity level. The predictions and the contexts of every symbol are those of
+`chunk_decode()` in `fast_core.c`, which is the reference. A point is `origin + dr qr u + s qa ta + s qb tb`, with u the
+direction of its laser at its firing and ta, tb two directions across it, rounded to float32.
+
+For the extra channels the firing of a point is its firing (mode 0) or the azimuth of its firing in steps of the step
+between firings (mode 1), minus the smallest of the sweep (of its lidar).
+
 ## The configuration
 A configuration is a JSON file (`codec.LidarConfig`). The decoder reads these fields:
 
@@ -655,10 +713,10 @@ them from the core header and the exact intensity blob), `lidar_poses` (the deco
 
 ## Versions
 The file header has the version 1 (`api.VERSION`), and the decoder reads only this version. The payload header has the
-version of the format: the encoder writes 5 (`codec.FORMAT_VERSION`), and the decoder reads 1 to 5
-(`codec.READABLE_VERSIONS`).
+version of the format: the encoder writes 5 (`codec.FORMAT_VERSION`), spindle-fast writes 6, and the decoder reads 1
+to 6 (`codec.READABLE_VERSIONS`).
 
-The decoder never uses the version to choose how to read a stream: every stream states its own kind (the flags of the
+Up to version 5 the decoder never uses the version to choose how to read a stream: every stream states its own kind (the flags of the
 payload header and of the core header, the first byte of an order stream, the predictor and coder bytes of an integer
 stream). A payload of a lower version simply uses fewer kinds:
 
@@ -669,6 +727,7 @@ stream). A payload of a lower version simply uses fewer kinds:
 | 3 | `CHUNKS`, the order stream `0x02`. |
 | 4 | The order stream `0x03`, the residual coder 5. |
 | 5 | `EXACT`, the flag `PART_RUNS` with the blob runs of `PARTS`. |
+| 6 | The core of spindle-fast in place of the core of Spindle (the only case where the version decides how to read). |
 
 A new release must decode every file that an older release wrote. A change to the bytes that the encoder writes is
 caught by the test `test_round_trip` in `tests/test_spindle.py`, which pins the SHA-256 of the payload of a synthetic

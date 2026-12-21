@@ -231,39 +231,6 @@ def direction_fit(az, el, valid):
 
 
 @njit(cache=True, nogil=True)
-def firing_azimuths(az, valid, offset):
-    """
-    The azimuth of every firing for spindle-fast, where the azimuth offset of every laser is known: the first point of
-    the firing plus the median of the others relative to it, each minus the offset of its laser. One pass of the loop of
-    direction_fit() instead of three.
-    :param az: <np.float64: K, L>. The azimuth of every cell.
-    :param valid: <np.bool: K, L>. The cells with a point.
-    :param offset: <np.float64: L>. The azimuth offset of every laser.
-    :return: <np.float64: K>. The azimuth of every firing, NaN for a firing without a point.
-    """
-    num_firings, num_lasers = az.shape
-    firing = np.empty(num_firings)
-    row = np.empty(num_lasers)
-    for k in range(num_firings):
-        first = -1
-        for j in range(num_lasers):
-            if valid[k, j]:
-                first = j
-                break
-        if first < 0:
-            firing[k] = np.nan
-            continue
-        anchor = _wrap(az[k, first] - offset[first])
-        n = 0
-        for j in range(num_lasers):
-            if valid[k, j]:
-                row[n] = _wrap(_wrap(az[k, j] - offset[j]) - anchor)
-                n += 1
-        firing[k] = _wrap(anchor + _median(row, n))
-    return firing
-
-
-@njit(cache=True, nogil=True)
 def placeholder_distance(grid, sensor):
     """
     :param grid: <np.float32: K, L, 3>. The points of a sweep as a grid.

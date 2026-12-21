@@ -398,7 +398,7 @@ def main(argv: Optional[list] = None) -> None:
     sub.add_argument('--topic', required=True, help='The PointCloud2 topic.')
     sub.add_argument('--config', required=True, help='The configuration of the lidar (spindle bag fit).')
     sub.add_argument('--bound', type=float, default=0.02, help='The largest error of every point in meters.')
-    sub.add_argument('--fast', action='store_true', help='spindle-fast: a few times faster, slightly larger.')
+    sub.add_argument('--fast', action='store_true', help='spindle-fast: many times faster, larger.')
     sub.add_argument('--workers', type=int, default=max((os.cpu_count() or 2) // 2, 1), help='Processes that code.')
     sub = commands.add_parser('decompress', help='Turn a compressed bag back into a bag with PointCloud2.')
     sub.add_argument('bag', help='The compressed bag.')

@@ -5,3 +5,5 @@ dist/
 *.spdl
 docs/figures/sweeps/
 !tests/data/*.spdl
+spindle_lidar/_fast_core*
+wheelhouse/

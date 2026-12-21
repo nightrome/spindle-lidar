@@ -299,6 +299,16 @@ def encode_q(q: np.ndarray, cx: Context, modes=(ORDER, LASER, FIRING, ZERO), ste
         mode_f, coder_f = fix.split('/')
         available = [m for m in available if m == int(mode_f)] or available[:1]
         coders = tuple(c for c in coders if c == coder_f) or ('adaptive',)
+    elif choices.setting('extra_quick', False) and 'fast' in coders:
+        # spindle-fast: only the faster coders (the adaptive one if none can take it), and only the predictor with the
+        # smallest residuals (their bits estimated from a sample).
+        coders = ('fast',)
+        if len(available) > 1:
+            costs = []
+            for m in available:
+                res, _ = _predict(q - base, cx.laser, firing, m, step32, num_lasers, True)
+                costs.append(float(np.log2(1.0 + np.abs(res[::QUICK_SAMPLE])).sum()))
+            available = [available[int(np.argmin(costs))]]
 
     saved = choices.current()
 
@@ -522,6 +532,8 @@ def decode_q(blob: bytes, cx: Context) -> np.ndarray:
 # tables, the tables and the rANS stream (32-bit state, renormalized by 16-bit words, 11-bit probabilities).
 
 FAST = 3                   # The flag of a residual stream of the fast coder (2: the adaptive coder).
+QUICK_SAMPLE = 8           # spindle-fast: every this many residuals estimate the bits of a predictor.
+QUICK_TABLES = 4           # spindle-fast: the number of tables of the fast coder (no search).
 FAST_MARGIN = 0.05         # The fast coder is used unless it is more than this fraction larger. None: never.
 FAST_DIRECT = 16           # The residuals coded as their own symbol.
 FAST_SYMBOLS = FAST_DIRECT + 2 * 24
@@ -711,6 +723,8 @@ def _fast_tables(full: np.ndarray, sym: np.ndarray, nraw: np.ndarray) -> tuple:
     best = None
     numbers = [k for k in (1, 2, 4, 8, 16, FAST_TABLES) if k == 1 or k <= len(used)]
     fix = choices.fixed('tables', '1')
+    if fix is None and choices.setting('extra_quick', False):
+        fix = str(QUICK_TABLES)       # spindle-fast: one number of tables, not the search.
     if fix is not None:
         # Fixed per lidar (choices.py): that number of tables, or as many as there are contexts.
         numbers = [max(k for k in numbers if k <= int(fix))]

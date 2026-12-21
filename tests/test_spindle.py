@@ -15,11 +15,13 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from spindle_lidar import api, codec, fit, readers  # noqa: E402
+from spindle_lidar import api, codec, fast, fit, readers  # noqa: E402
 from synthetic import (carla_like_sweep, kitti_like_sweep, two_lidar_sweep, write_kitti_bin, write_pcd,  # noqa: E402
                        write_pcd_with_time)
 
 BOUND = 0.02
+FAST = fast.available()       # Whether this installation has the compiled core of spindle-fast.
+needs_fast = pytest.mark.skipif(not FAST, reason='spindle-fast is not built (no C compiler)')
 # The SHA-256 of the payload of the synthetic sweep at 2 cm. If it changes, the format changed.
 PAYLOAD_SHA256 = 'cf6f635305e52421f617e4b1a189c9021cfee00f21657d3896b6f566abf1c1c1'
 # The SHA-256 of the decoded points of tests/data/synthetic_v5.spdl. The same on every platform: the decoder gives the
@@ -60,23 +62,52 @@ def test_round_trip(synthetic):
     assert hashlib.sha256(payload).hexdigest() == PAYLOAD_SHA256
 
 
+def test_fast_built():
+    """ Where the core of spindle-fast must be built (CI, the wheels of a release), it is. """
+    if os.environ.get('SPINDLE_REQUIRE_FAST'):
+        assert FAST
+
+
+@needs_fast
 def test_fast(synthetic):
-    """ spindle-fast: the shipped choices, every rule holds (the full check of the default encoder finds nothing), the
-    payload is a little larger at most, and the decoder is the same. Without choices the first sweep gives them. """
+    """ spindle-fast: its own core (format version 6), every rule holds (the full check of the default encoder finds
+    nothing), the payload is the same for every number of threads, and api.decode() reads it. """
     config, sweep = synthetic
-    assert config.fast_choices()
     normal = codec.SpindleCodec(config, BOUND).encode(sweep['points'])
-    fast = codec.SpindleCodec(config, BOUND, fast=True)
-    payload = fast.encode(sweep['points'])
-    assert fast.last_fallback == []
+    coder = codec.SpindleCodec(config, BOUND, fast=True, threads=1)
+    payload = coder.encode(sweep['points'])
+    assert payload[0] == fast.FAST_VERSION and coder.last_fallback == []
     assert codec.SpindleCodec(config, BOUND).check(payload, sweep['points']) is None
-    assert len(payload) < 1.1 * len(normal)
-    learned = codec.SpindleCodec(codec.LidarConfig(dict(config.data)), BOUND, fast=True)
-    assert learned.fast_table is None
-    first = learned.encode(sweep['points'])
-    assert learned.fast_table and first == normal
+    assert len(normal) < len(payload) < 2 * len(normal)
+    assert payload == codec.SpindleCodec(config, BOUND, fast=True, threads=4).encode(sweep['points'])
     other = kitti_like_sweep(config['intensity']['histogram'], seed=5)
     check_rules(other['points'], api.decode(api.encode(config, other, BOUND, fast=True), config)['points'], BOUND)
+    # Two lidars of one model in a file, each in its own frame.
+    two = two_lidar_sweep(config['intensity']['histogram'])
+    poses = [(np.eye(3), np.zeros(3)), (np.eye(3), np.array([0.4, 1.1, -0.3]))]
+    spindle = codec.copy_config(config, lidars=2)
+    payload = codec.SpindleCodec(spindle, BOUND, poses, fast=True).encode(two['points'])
+    assert payload[0] == fast.FAST_VERSION
+    check_rules(two['points'], codec.SpindleCodec(spindle, BOUND, poses).decode(payload), BOUND)
+
+
+@needs_fast
+def test_fast_damaged(synthetic):
+    """ A damaged payload of spindle-fast gives an error or other points, never a crash of the decoder. """
+    config, sweep = synthetic
+    payload = bytearray(codec.SpindleCodec(config, BOUND, fast=True).encode(sweep['points']))
+    rng = np.random.default_rng(0)
+    for trial in range(300):
+        bad = bytearray(payload)
+        if trial % 3 == 0:
+            bad = bad[:int(rng.integers(2, len(bad)))]                  # Cut short.
+        else:
+            for i in rng.integers(2, len(bad), size=1 + trial % 5):     # A few bytes changed.
+                bad[i] = int(rng.integers(0, 256))
+        try:
+            codec.SpindleCodec(config, BOUND).decode(bytes(bad))
+        except Exception:  # noqa: BLE001  (any error is fine, a crash is not)
+            pass
 
 
 def test_stored_file():
@@ -173,9 +204,8 @@ def test_fit(synthetic, tmp_path):
     data = api.encode(new, sweep, BOUND)
     check_rules(sweep['points'], api.decode(data, new)['points'], BOUND)
     assert 8 * len(data) / len(sweep['points']) < 16
-    # fit writes the choices of spindle-fast.
-    assert new.fast_choices()
-    check_rules(sweep['points'], api.decode(api.encode(new, sweep, BOUND, fast=True), new)['points'], BOUND)
+    if FAST:
+        check_rules(sweep['points'], api.decode(api.encode(new, sweep, BOUND, fast=True), new)['points'], BOUND)
 
 
 def test_fit_pcd(synthetic, tmp_path):
@@ -222,8 +252,11 @@ def test_fit_pcd_with_time(synthetic, tmp_path):
     # The check of fit for the order by the azimuth codes the sweeps with their extra channels.
     assert fit.decodes(new, [sweep])
     # spindle-fast codes the time without decoding the core first: the same rules hold.
-    payload = codec.SpindleCodec(new, BOUND, fast=True).encode(sweep['points'], sweep.get('column'), sweep['extra'])
-    assert codec.SpindleCodec(new, BOUND).check(payload, sweep['points'], sweep['extra']) is None
+    if FAST:
+        payload = codec.SpindleCodec(new, BOUND, fast=True).encode(sweep['points'], sweep.get('column'),
+                                                                   sweep['extra'])
+        assert payload[0] == fast.FAST_VERSION
+        assert codec.SpindleCodec(new, BOUND).check(payload, sweep['points'], sweep['extra']) is None
 
 
 @pytest.mark.filterwarnings('error:.*stored as it is:UserWarning')
@@ -242,7 +275,8 @@ def test_two_models_without_time(synthetic, tmp_path):
     data = api.encode(new, sweep, BOUND)
     check_rules(sweep['points'], api.decode(data, new)['points'], BOUND)
     assert 8 * len(data) / len(sweep['points']) < 16
-    check_rules(sweep['points'], api.decode(api.encode(new, sweep, BOUND, fast=True), new)['points'], BOUND)
+    if FAST:
+        check_rules(sweep['points'], api.decode(api.encode(new, sweep, BOUND, fast=True), new)['points'], BOUND)
 
 
 def test_parts_in_lidar_frames(synthetic, tmp_path):
@@ -1024,14 +1058,15 @@ def test_dataset(name):
         assert sweep is not None, 'cannot read ' + path
         if sweep.get('config', name) != name:
             continue
-        out = api.decode(api.encode(config, sweep, BOUND))
         original = sweep.get('original', sweep['points'])
         if 'frame_pose' in sweep:
             # Read in the frame of the lidar, decoded in the frame of the file (PandaSet: the world).
             rot, trans = sweep['frame_pose']
             original = original.astype(np.float64)
             original[:, :3] = original[:, :3] @ rot.T + trans
-        check_rules(original, out['points'], BOUND)
+        for with_fast in [False, True] if FAST else [False]:
+            out = api.decode(api.encode(config, sweep, BOUND, fast=with_fast))
+            check_rules(original, out['points'], BOUND)
         coded += 1
         if coded == 3:
             break

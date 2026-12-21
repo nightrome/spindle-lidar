@@ -6,7 +6,7 @@ The ROS 2 nodes of Spindle.
 encoder: sensor_msgs/PointCloud2 on 'points' to point_cloud_interfaces/CompressedPointCloud2 on 'points/spindle', and
 the configuration of the lidar, latched, on 'points/spindle/config'. Parameters: config (a configuration file made by
 'spindle bag fit' or 'spindle fit', required), bound (the largest error of every point in meters, 0.02) and fast
-(spindle-fast: a few times faster, slightly larger clouds, false).
+(spindle-fast: many times faster, larger clouds, false).
 
 decoder: 'points/spindle' back to PointCloud2 on 'points'. It takes the configuration from 'points/spindle/config', or
 from the parameter config.

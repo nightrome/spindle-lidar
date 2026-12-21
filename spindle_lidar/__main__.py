@@ -100,8 +100,8 @@ def main() -> None:
         sub.add_argument('--bound', type=float, default=0.02, help='The largest error of every point in meters.')
         sub.add_argument('-o', '--out', default=None, help='The output file.')
         if name == 'encode':
-            sub.add_argument('--fast', action='store_true', help='spindle-fast: a few times faster, a slightly larger '
-                                                                 'file, the same decoder.')
+            sub.add_argument('--fast', action='store_true', help='spindle-fast: many times faster, a larger file '
+                                                                 '(Spindle 1.2 and later read it).')
     sub = commands.add_parser('decode', help='Decode a Spindle file into a npy file.')
     sub.add_argument('file', help='The Spindle file.')
     sub.add_argument('--config', default=None, help='The configuration file, if it is not a shipped one.')

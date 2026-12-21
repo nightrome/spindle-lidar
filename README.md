@@ -100,37 +100,40 @@ The [tutorial notebook](https://github.com/nightrome/spindle-lidar/blob/main/not
 these steps on a KITTI sweep and checks what was kept.
 
 ### spindle-fast
-Where encoding time matters more than the last bits, e.g. on a vehicle, spindle-fast codes a sweep several times
-faster for a slightly larger file: `spindle encode --fast`, `api.encode(config, sweep, fast=True)`,
-`spindle bag compress --fast`, or `-p fast:=true` for the [ROS 2 encoder](#ros-2-nodes). The file format and the
-decoder are the same, so every version of Spindle reads these files.
+spindle-fast is a second codec for where time matters more than the last bits, e.g. on a vehicle:
+`spindle encode --fast`, `api.encode(config, sweep, fast=True)`, `spindle bag compress --fast`, or `-p fast:=true` for
+the [ROS 2 encoder](#ros-2-nodes). `api.decode()` reads its files like any other. The rules are the same as for
+Spindle: every point within the bound, in its order, with its laser index, the ranks of the intensity, and every extra
+channel.
 
-The default encoder tries several ways to code each sweep and keeps the smallest. spindle-fast uses the way that is
-best for the lidar on average. For the tested lidars this is shipped in `spindle_lidar/configs/fast`, `spindle fit`
-writes it into a new configuration, and otherwise the first sweep decides. spindle-fast also fits the sensor model on
-fewer points and does fewer passes of the intensity coder. Every point is still within the bound, but the encoder no
-longer decodes each file to check it. The tests check the files of spindle-fast against every rule.
+Spindle fits a model of the sensor to every sweep, puts the points on a grid and tries several ways to code each part.
+spindle-fast takes the lasers from the configuration and codes the points in one pass in the order of the file, in C.
+Every point gets its firing from its azimuth (or from the order of the lasers, where the file stores them firing by
+firing), and its range and two small offsets along the beam of its laser are predicted from the previous point of the
+same laser. The extra channels use the coders of Spindle, but pick the predictor of each from a sample instead of
+trying all of them. A sweep that spindle-fast cannot code (a point beyond its bound,
+which only very far points can be) gets the core of Spindle.
 
-The table gives the median time per sweep on one core of a desktop CPU from 2014 (newer CPUs are faster),
-over 20 sweeps per lidar, at 2 cm. The files of spindle-fast are 0.5% to 3.4% larger, and the TruckScenes Pandar64
-files even 2.7% smaller. Every file of the table meets every rule in the full check of the default encoder. More
-threads (the default) make both modes faster.
+The table compares both on 20 sweeps of every lidar at a bound of 2 cm, on one desktop (Intel Xeon w5-2455X). Times are
+in ms per sweep: Spindle on one thread (its encoder includes the check of its own output), spindle-fast on one and on
+four threads. Both keep every rule on every sweep. spindle-fast needs 2% to 70% more bits and encodes 6 to 40 times
+faster on one thread. Where a lidar has many extra channels (Waymo, KITScenes), they take most of its time.
 
-| Lidar | Default (ms) | spindle-fast (ms) | Faster | Bits per point | Larger by |
+| Lidar | Spindle bits/point | Spindle encode / decode | spindle-fast bits/point | 1 thread: encode / decode | 4 threads: encode / decode |
 |---|---|---|---|---|---|
-| `nuscenes_hdl32e` | 64 | 33 | 1.9x | 3.73 → 3.77 | +0.9% |
-| `kitti_hdl64e` | 427 | 204 | 2.1x | 7.56 → 7.68 | +1.6% |
-| `kitti360_hdl64e` | 386 | 176 | 2.2x | 6.77 → 6.87 | +1.5% |
-| `waymo_top` | 1214 | 332 | 3.7x | 10.95 → 11.02 | +0.7% |
-| `av2_vlp32c` | 744 | 458 | 1.6x | 9.79 → 9.83 | +0.5% |
-| `once_40beam` | 188 | 78 | 2.4x | 6.35 → 6.45 | +1.6% |
-| `vod_hdl64` | 264 | 112 | 2.4x | 2.95 → 2.97 | +0.6% |
-| `zod_vls128` | 1274 | 341 | 3.7x | 7.72 → 7.82 | +1.2% |
-| `zod_vlp16` | 545 | 102 | 5.3x | 6.44 → 6.51 | +1.0% |
-| `truckscenes_top_front` | 365 | 64 | 5.7x | 5.93 → 6.13 | +3.4% |
-| `truckscenes_pandar64` | 1079 | 259 | 4.2x | 9.06 → 8.82 | -2.7% |
-| `kitscenes_vls128` | 1050 | 314 | 3.3x | 9.68 → 9.76 | +0.9% |
-| `kitscenes_ot128` | 3541 | 845 | 4.2x | 5.09 → 5.12 | +0.5% |
+| nuScenes (HDL-32E) | 4.92 | 41 / 2.5 | 8.37 | 4.6 / 2.6 | 4.6 / 2.7 |
+| KITTI (HDL-64E) | 7.35 | 308 / 15.8 | 7.51 | 7.4 / 4.9 | 3.8 / 2.5 |
+| KITTI-360 (HDL-64E) | 6.67 | 278 / 13.7 | 7.31 | 7.1 / 4.4 | 2.5 / 1.7 |
+| Argoverse 2 (2x VLP-32C) | 9.75 | 400 / 18.5 | 11.87 | 20.9 / 11.6 | 21.3 / 10.8 |
+| ONCE (40 beams) | 6.48 | 128 / 7.2 | 7.73 | 4.0 / 2.9 | 2.4 / 2.0 |
+| View-of-Delft (HDL-64) | 3.13 | 184 / 11.7 | 3.82 | 9.5 / 5.7 | 6.4 / 3.8 |
+| Waymo (top lidar) | 10.84 | 614 / 23.7 | 13.09 | 101 / 16.6 | 62 / 7.2 |
+| ZOD (2x VLP-16) | 6.02 | 250 / 5.8 | 9.12 | 8.7 / 4.3 | 8.5 / 4.2 |
+| ZOD (VLS-128) | 7.06 | 820 / 26.5 | 8.26 | 32.6 / 14.2 | 24.4 / 6.3 |
+| TruckScenes (Pandar64) | 9.21 | 532 / 15.6 | 9.42 | 12.5 / 5.4 | 11.9 / 3.4 |
+| TruckScenes (top front) | 6.19 | 176 / 5.0 | 6.82 | 4.6 / 1.1 | 4.5 / 1.1 |
+| KITScenes (VLS-128) | 9.90 | 692 / 29.5 | 11.63 | 50.6 / 18.4 | 28.4 / 7.4 |
+| KITScenes (OT128) | 5.04 | 2519 / 75.7 | 7.16 | 192 / 43.5 | 126 / 19.0 |
 
 ## How it works
 A spinning lidar fires its lasers in a fixed pattern, so most of a sweep follows from a short description of the
@@ -290,8 +293,8 @@ The decoder takes the configuration from `<topic>/spindle/config`, which the enc
 `ros2 bag play drive_small` with the decoder running gives the clouds again.
 
 On one core of a laptop, a nuScenes cloud (35,000 points) takes about 50 ms to code, with the check of every cloud
-before it is sent, and 5 ms to decode. With `-p fast:=true` ([spindle-fast](#spindle-fast)) the encoder takes about half
-as long. So the encoder keeps up with a lidar at 10 Hz. Larger clouds take longer, and
+before it is sent, and 5 ms to decode. With `-p fast:=true` ([spindle-fast](#spindle-fast)) the encoder takes about a
+tenth of that. So the encoder keeps up with a lidar at 10 Hz. Larger clouds take longer, and
 clouds that arrive while the encoder is still busy are dropped. In the first minute after the installation, while
 the codec compiles, both nodes lose the clouds that arrive. The nodes subscribe reliably where the publisher allows it,
 as a large cloud that a driver publishes best effort can get lost before it reaches the encoder.

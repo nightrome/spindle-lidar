@@ -557,10 +557,6 @@ def code_order(positions, decode, state, buf):
 # Steps 4 and 7: the direction model and the coders, for L lasers.
 # ---------------------------------------------------------------------------------------------------------------------
 
-# spindle-fast: a laser table replaces the fitted lasers where it is within this many steps of ANGLE_RES of each.
-SNAP = 50
-
-
 def fit_direction_model(az: np.ndarray, el: np.ndarray, valid: np.ndarray) -> DirectionModel:
     """
     DirectionModel.fit() for L lasers instead of 32. The loop over the medians is compiled
@@ -574,58 +570,6 @@ def fit_direction_model(az: np.ndarray, el: np.ndarray, valid: np.ndarray) -> Di
                                          np.ascontiguousarray(el, dtype=np.float64),
                                          np.ascontiguousarray(valid, dtype=np.bool_))
     return direction_model_of(az, el, valid, elev, offset, firing)
-
-
-def fast_direction_model(az: np.ndarray, el: np.ndarray, valid: np.ndarray, tables: np.ndarray,
-                         firings: int = 256, sample: int = 20000) -> DirectionModel:
-    """
-    The direction model of spindle-fast. The elevation and the azimuth offset of every laser are fitted as in
-    fit_direction_model(), but on a few evenly spaced firings only, then replaced by the nearest laser table of the
-    configuration where that is within SNAP of every laser (its delta to the table then costs nothing). The azimuth of
-    every firing follows in one pass (kernels_encode.firing_azimuths()), the tilt of the spin axis from a sample of the
-    points. The decoder reads the model as any other (model_to_bytes()).
-    :param az: <np.float64: K, L>. The azimuth of every cell.
-    :param el: <np.float64: K, L>. The elevation of every cell (minus the elevation wave).
-    :param valid: <np.bool: K, L>. The cells with a point.
-    :param tables: <np.int64: T, 2 L>. The laser tables of the configuration.
-    :param firings: The most firings of the fit of the lasers.
-    :param sample: The most points of the fit of the tilt.
-    :return: The model.
-    """
-    num_firings, num_lasers = az.shape
-    pick = np.unique(np.linspace(0, num_firings - 1, min(firings, num_firings)).astype(np.int64))
-    elev, offset, _ = direction_fit(np.ascontiguousarray(az[pick], dtype=np.float64),
-                                    np.ascontiguousarray(el[pick], dtype=np.float64),
-                                    np.ascontiguousarray(valid[pick], dtype=np.bool_))
-    table = np.concatenate([np.round(elev / ANGLE_RES), np.round(offset / ANGLE_RES)]).astype(np.int64)
-    if len(tables):
-        near = tables[int(np.argmin(np.abs(tables - table).sum(axis=1)))]
-        if np.abs(near - table).max() <= SNAP:
-            table = near
-    from .kernels_encode import firing_azimuths
-    offset = table[num_lasers:] * ANGLE_RES
-    firing = firing_azimuths(np.ascontiguousarray(az, dtype=np.float64), np.ascontiguousarray(valid, dtype=np.bool_),
-                             np.ascontiguousarray(offset, dtype=np.float64))
-    has = np.isfinite(firing)
-    if has.any():
-        k = np.arange(num_firings)
-        firing = np.interp(k, k[has], np.unwrap(firing[has]))
-    frac = 2 * np.pi * ((firing / FIRING_RES) % 1.0)
-    firing_offset = float(np.float32((np.arctan2(np.sin(frac).mean(), np.cos(frac).mean()) / (2 * np.pi)) % 1.0))
-    q_firing = np.round(firing / FIRING_RES - firing_offset).astype(np.int64)
-    model = DirectionModel(np.asarray(table[:num_lasers], dtype=np.int64),
-                           np.asarray(table[num_lasers:], dtype=np.int64), q_firing, firing_offset,
-                           np.zeros(2, dtype=np.float32))
-    vk, vj = np.nonzero(valid)
-    if len(vk) > sample:
-        pick = np.linspace(0, len(vk) - 1, sample).astype(np.int64)
-        vk, vj = vk[pick], vj[pick]
-    az_pred, el_pred = predict_at(model, vk, vj)
-    design = np.stack([np.cos(az_pred), np.sin(az_pred)], axis=1)
-    if len(design) >= 2:
-        coef, *_ = np.linalg.lstsq(design, el[vk, vj] - el_pred, rcond=None)
-        model.tilt = coef.astype(np.float32)
-    return model
 
 
 def direction_fit_numpy(az: np.ndarray, el: np.ndarray, valid: np.ndarray) -> tuple:
@@ -1009,8 +953,7 @@ class ScanCoder:
         if setup.placeholders:
             coef = fit_origins(grid).astype(np.float32)
         elif setup.fit_motion:
-            coef = fit_motion(grid, present, self._offsets(), choices.setting('motion_steps', 4),
-                              choices.setting('motion_sample', 30000)).astype(np.float32)
+            coef = fit_motion(grid, present, self._offsets()).astype(np.float32)
         else:
             coef = np.zeros((3, 3), dtype=np.float32)
         o = origins(coef.astype(np.float64), num_firings)[:, None, :] + self._offsets()[None]

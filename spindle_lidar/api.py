@@ -113,16 +113,13 @@ def poses_in_header(config: spindle.LidarConfig) -> bool:
             and config.get('lidar_poses') != 'payload')
 
 
-_FAST_TABLES = {}    # spindle-fast: the choices learned from the first sweep of a configuration without them.
-
-
 def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02, threads: Optional[int] = None,
            fast: bool = False) -> bytes:
     """
     Encode a sweep into a Spindle file. The encoder decodes its own payload and checks every rule (order, laser,
-    bound, intensity ranks, extra channels) before it returns. With fast=True (spindle-fast) it is a few times faster:
-    every choice is fixed per lidar and the slow steps are skipped, also the full decode (see SpindleCodec). The file is
-    a little larger, and any Spindle decoder reads it.
+    bound, intensity ranks, extra channels) before it returns. With fast=True (spindle-fast, see fast.py) a much faster
+    core codes x, y, z, intensity and laser, and the full decode is skipped (the fast core keeps every rule itself). The
+    file is larger, and Spindle 1.2 and later read it.
     :param config: The configuration of the lidar.
     :param sweep: A sweep of read_sweep().
     :param bound: The largest error of every point in meters.
@@ -150,11 +147,7 @@ def encode(config: spindle.LidarConfig, sweep: dict, bound: float = 0.02, thread
     # inside the bound for the rounding of the points to float32 there.
     tol = bound * FRAME_SHARE if 'frame_pose' in sweep else bound
     codec = spindle.SpindleCodec(config, tol, poses, threads=threads, fast=fast)
-    if fast and codec.fast_table is None:
-        codec.fast_table = _FAST_TABLES.get((config.name, config.size_bytes()))
     payload = codec.encode(sweep['points'], sweep.get('column'), sweep.get('extra'))
-    if fast:
-        _FAST_TABLES[(config.name, config.size_bytes())] = codec.fast_table
     name = config.name.encode('ascii')
     header = MAGIC + struct.pack('<BB', VERSION, len(name)) + name + struct.pack('<d', bound)
     if 'frame_pose' in sweep:

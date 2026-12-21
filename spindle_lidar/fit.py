@@ -53,7 +53,6 @@ from typing import Optional
 import numpy as np
 from scipy.stats import rankdata
 
-from . import choices
 from . import codec as spindle
 from . import readers
 from . import scan
@@ -673,40 +672,7 @@ def fit(seed: dict) -> spindle.LidarConfig:
         setup.order_mode = 'key'
         info['layout'] = 'the best order key (the order by the azimuth broke a rule on the table sweeps)'
         config = spindle.LidarConfig.from_setup(setup, dict(seed, grid_source=source, fit=fit_info))
-    config.data['fast'] = {'choices': fast_choices(config, sweeps)}
     return config
-
-
-def fast_choices(config: spindle.LidarConfig, sweeps: list, tol: float = 0.02) -> dict:
-    """
-    The choices of spindle-fast (choices.py): every site takes the option that made the table sweeps the smallest in the
-    full search, or the option it took most often where the search did not measure the others.
-    :param config: The configuration.
-    :param sweeps: The table sweeps.
-    :param tol: The bound of the error in meters.
-    :return: {site: option}.
-    """
-    sizes, counts = {}, {}
-    for s in sweeps:
-        choices.LOG.clear()
-        try:
-            spindle.SpindleCodec(config, tol, s.get('lidars')).encode(s['points'], s.get('column'), s.get('extra'))
-        except Exception:  # noqa: BLE001  (a sweep the encoder cannot code adds no choices)
-            continue
-        for site, entry in choices.LOG.items():
-            counts.setdefault(site, {})
-            counts[site][entry['took']] = counts[site].get(entry['took'], 0) + 1
-            for option, size in (entry['sizes'] or {}).items():
-                sizes.setdefault(site, {})
-                sizes[site][option] = sizes[site].get(option, 0.0) + size
-    table = {}
-    for site, taken in sorted(counts.items()):
-        measured = sizes.get(site, {})
-        if measured and len(measured) > 1:
-            table[site] = min(measured, key=lambda o: (measured[o], o))
-        else:
-            table[site] = max(taken, key=lambda o: (taken[o], o))
-    return table
 
 
 def table_bytes(setup: scan.SensorSetup, seed: dict, sweeps: list, tol: float = 0.04) -> int:

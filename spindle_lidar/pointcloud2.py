@@ -45,9 +45,9 @@ def config_hash(config: spindle.LidarConfig) -> str:
     A hash of the content of a configuration: a cloud decodes only with the very tables that coded it, and fitting
     again under the same name gives other tables.
     :param config: The LidarConfig.
-    :return: The SHA-256 of its JSON (without the section 'fast', which only the encoder reads).
+    :return: The SHA-256 of its JSON.
     """
-    return hashlib.sha256(json.dumps(config.decoder_data(), sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(config.data, sort_keys=True).encode()).hexdigest()
 
 
 def record_type(cloud) -> np.dtype:
